@@ -3,6 +3,10 @@
 Welcome to TC - Chronos.
 This is a microservice that takes on all the webhook work from TC. Before creation of Chronos, about 50% of the database was taken up by webhook logs & failed deliveries are causing some slowness in jobs etc. To battle this we will simply send 1 request from TC2 to Chronos per webhook then let chronos manage the rest.
 
+**Current Manager:** Tejas Chendekar
+
+**Dependency uprevs:** monthly, on the first working day of the month. Review and merge the Dependabot PRs, tag, deploy, then check the build and deploy for errors.
+
 # Functionality
 This means the Chronos needs some certain functionality:
 * An object for storing endpoints where our clients wish webhooks to be sent to
