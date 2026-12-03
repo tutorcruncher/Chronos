@@ -47,6 +47,7 @@ dev = [
 
 [tool.ruff.lint]
     extend-select = ['I']
+    logger-objects = ['chronos.utils.app_logger']
 
 [tool.pytest.ini_options]
     testpaths = ['tests']

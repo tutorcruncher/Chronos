@@ -47,7 +47,7 @@ def _get_bobbin_endpoint(db: Session, organization_id: int, bobbin_endpoint_id: 
 )
 async def create_update_bobbin_endpoint(
     integration: BobbinIntegration,
-    db: Session = Depends(get_session),
+    db: Annotated[Session, Depends(get_session)],
 ) -> dict:
     """Upsert a single Bobbin endpoint, keyed on (organization_id, bobbin_endpoint_id)."""
     endpoint_fields = integration.to_endpoint_fields()
@@ -69,7 +69,7 @@ async def create_update_bobbin_endpoint(
 )
 async def delete_bobbin_endpoint(
     delete_data: BobbinDeleteIntegration,
-    db: Session = Depends(get_session),
+    db: Annotated[Session, Depends(get_session)],
 ) -> dict:
     """Deactivate the endpoint immediately, then clean up its logs asynchronously."""
     try:
@@ -107,7 +107,7 @@ async def get_bobbin_logs(
     organization_id: int,
     bobbin_endpoint_id: int,
     page: int,
-    db: Session = Depends(get_session),
+    db: Annotated[Session, Depends(get_session)],
 ) -> dict:
     """Return a page of delivery logs for an endpoint, double-scoped on org AND endpoint id."""
     try:

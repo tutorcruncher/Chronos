@@ -1,5 +1,5 @@
 import json
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 from fastapi.testclient import TestClient
 from sqlmodel import Session, select
@@ -160,7 +160,7 @@ def test_get_logs_one(session: Session, client: TestClient):
 
     whl = create_webhook_log_from_dft_data(
         webhook_endpoint_id=ep.id,
-        timestamp=datetime.now(),
+        timestamp=datetime.now(UTC).replace(tzinfo=None),
     )
     session.add(whl)
     session.commit()
@@ -189,7 +189,7 @@ def test_get_logs_many(session: Session, client: TestClient):
     for i in range(1, 101):
         whl = create_webhook_log_from_dft_data(
             webhook_endpoint_id=ep.id,
-            timestamp=datetime.now() - timedelta(days=i),
+            timestamp=datetime.now(UTC).replace(tzinfo=None) - timedelta(days=i),
         )
         session.add(whl)
     session.commit()

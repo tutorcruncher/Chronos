@@ -1,7 +1,7 @@
 """End-to-end tests for webhook endpoint disable-on-failure and TC2 notification."""
 
 import json
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
 import httpx
@@ -59,7 +59,7 @@ def _create_endpoint(app_db: Session, branch_id: int = 199, active: bool = True,
 
 def _add_logs(app_db: Session, endpoint_id: int, count: int, failure_count: int, minutes_ago: int = 0):
     """Add count logs, failure_count of them with status != Success, with timestamp in window."""
-    base_ts = datetime.utcnow() - timedelta(minutes=minutes_ago or 1)
+    base_ts = datetime.now(UTC).replace(tzinfo=None) - timedelta(minutes=minutes_ago or 1)
     for _ in range(failure_count):
         app_db.add(
             create_webhook_log_from_dft_data(
@@ -384,7 +384,7 @@ def test_disable_ignores_failures_outside_window(client: TestClient, app_db: Ses
     from chronos.worker import _check_and_disable_endpoint_if_needed
 
     ep = _create_endpoint(app_db, tc_id=217)
-    now_naive = datetime.utcnow()
+    now_naive = datetime.now(UTC).replace(tzinfo=None)
     window_minutes = settings.webhook_disable_failure_window_minutes
 
     # 15 old failures well outside the window — should be ignored
@@ -434,7 +434,7 @@ def test_disable_check_uses_naive_utc_timestamps(client: TestClient, app_db: Ses
     from chronos.worker import _check_and_disable_endpoint_if_needed
 
     ep = _create_endpoint(app_db, tc_id=220)
-    now_naive = datetime.utcnow()
+    now_naive = datetime.now(UTC).replace(tzinfo=None)
     for _ in range(10):
         app_db.add(
             create_webhook_log_from_dft_data(
@@ -469,7 +469,7 @@ def test_delete_old_logs_uses_naive_utc_timestamps(client: TestClient, app_db: S
     from chronos.worker import _delete_old_logs_job
 
     ep = _create_endpoint(app_db, tc_id=221)
-    now_naive = datetime.utcnow()
+    now_naive = datetime.now(UTC).replace(tzinfo=None)
     # 5 logs from 16 days ago (should be deleted) and 5 from 1 day ago (should be kept)
     for _ in range(5):
         app_db.add(

@@ -560,9 +560,9 @@ def test_job_dispatcher_task_only_fills_remaining_headroom() -> None:
         patch.object(job_queue, 'get_celery_queue_length', return_value=97),
         patch('chronos.tasks.dispatcher.dispatch_cycle', return_value=0) as mock_dispatch,
         patch('time.sleep', side_effect=SystemExit),
+        pytest.raises(SystemExit),
     ):
-        with pytest.raises(SystemExit):
-            job_dispatcher_task(max_celery_queue=100, batch_limit=100)
+        job_dispatcher_task(max_celery_queue=100, batch_limit=100)
 
     mock_dispatch.assert_called_once_with(batch_limit=3)
 
@@ -582,9 +582,9 @@ def test_job_dispatcher_task_checks_job_wait_once_per_interval() -> None:
         patch('chronos.tasks.dispatcher.check_job_wait') as mock_check,
         patch('chronos.tasks.dispatcher.dispatch_cycle') as mock_dispatch,
         patch('time.sleep', side_effect=sleep_side_effect),
+        pytest.raises(SystemExit),
     ):
-        with pytest.raises(SystemExit):
-            job_dispatcher_task(max_celery_queue=100)
+        job_dispatcher_task(max_celery_queue=100)
 
     mock_dispatch.assert_not_called()
     mock_check.assert_called_once()

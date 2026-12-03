@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 import httpx
 import pytest
-import respx as respx
+import respx
 from fastapi.testclient import TestClient
 from sqlalchemy import delete
 from sqlmodel import Session, col, select
@@ -458,7 +458,7 @@ class TestWorkers:
         for i in range(30):
             whl = create_webhook_log_from_dft_data(
                 webhook_endpoint_id=ep.id,
-                timestamp=datetime.utcnow() - timedelta(days=i),
+                timestamp=datetime.now(UTC).replace(tzinfo=None) - timedelta(days=i),
             )
             db.add(whl)
         db.commit()
