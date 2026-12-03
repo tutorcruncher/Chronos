@@ -1,5 +1,4 @@
 from pathlib import Path
-from typing import Optional
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -13,7 +12,7 @@ class Settings(BaseSettings):
     log_level: str = 'ERROR'
     on_beta: bool = False
 
-    logfire_token: Optional[str] = None
+    logfire_token: str | None = None
     logfire_log_level: str = 'all'
 
     # Postgres
@@ -24,7 +23,7 @@ class Settings(BaseSettings):
     redis_url: str = 'redis://localhost:6379/0'
 
     # Sentry
-    sentry_dsn: Optional[str] = None
+    sentry_dsn: str | None = None
 
     dft_timezone: str = 'Europe/London'
     tc2_shared_key: str = 'test-key'
@@ -62,8 +61,8 @@ class Settings(BaseSettings):
     webhook_disable_failure_rate_threshold: float = 0.20  # 20%
     webhook_disable_min_attempts: int = 10
     webhook_disable_failure_window_minutes: int = 60
-    tc2_endpoint_disabled_url: Optional[str] = None  # POST here when a TC2 endpoint is auto-disabled
-    bobbin_endpoint_disabled_url: Optional[str] = None  # POST here when a Bobbin endpoint is auto-disabled
+    tc2_endpoint_disabled_url: str | None = None  # POST here when a TC2 endpoint is auto-disabled
+    bobbin_endpoint_disabled_url: str | None = None  # POST here when a Bobbin endpoint is auto-disabled
     webhook_disable_exempt_hosts: str = 'tutorcruncher.com'  # comma-separated hosts exempt from auto-disable
 
     # Read local env file for local variables

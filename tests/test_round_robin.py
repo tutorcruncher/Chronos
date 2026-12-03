@@ -252,9 +252,9 @@ def test_job_dispatcher_task_catches_generic_exception_and_keeps_running():
         patch.object(job_queue, 'get_celery_queue_length', return_value=0),
         patch('chronos.tasks.dispatcher.dispatch_cycle', side_effect=dispatch_side_effect),
         patch('time.sleep', side_effect=lambda s: sleep_calls.append(s)),
+        pytest.raises(SystemExit),
     ):
-        with pytest.raises(SystemExit):
-            job_dispatcher_task()
+        job_dispatcher_task()
 
     assert call_count == 2
     assert 1.0 in sleep_calls
@@ -296,9 +296,9 @@ def test_job_dispatcher_task_smoke_dispatches_live_queued_job(session: Session, 
         with (
             patch.object(task_send_webhooks, 'apply_async', side_effect=inline_apply_async) as mock_apply,
             patch('time.sleep', side_effect=SystemExit),
+            pytest.raises(SystemExit),
         ):
-            with pytest.raises(SystemExit):
-                job_dispatcher_task(max_celery_queue=100, cycle_delay=0.01, idle_delay=1.0)
+            job_dispatcher_task(max_celery_queue=100, cycle_delay=0.01, idle_delay=1.0)
 
         assert mock_apply.call_count == 1
         assert mock_endpoint.called
@@ -508,9 +508,9 @@ def test_job_dispatcher_task_soft_time_limit_caught():
     with (
         patch.object(job_queue, 'has_active_jobs', side_effect=has_active_side_effect),
         patch('time.sleep'),
+        pytest.raises(SystemExit),
     ):
-        with pytest.raises(SystemExit):
-            job_dispatcher_task()
+        job_dispatcher_task()
 
     assert call_count == 2
 

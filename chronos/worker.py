@@ -736,4 +736,4 @@ def job_dispatcher_task(
 
 # Import worker_startup to register the signal handler.
 # Must be at the bottom of the file because worker_startup imports from this module.
-import chronos.tasks.worker_startup  # noqa: F401, E402
+import chronos.tasks.worker_startup  # noqa: F401

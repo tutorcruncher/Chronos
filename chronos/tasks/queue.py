@@ -1,6 +1,6 @@
 import json
 from datetime import UTC, datetime
-from typing import Any, Optional
+from typing import Any
 
 import redis
 from opentelemetry.propagate import inject
@@ -39,7 +39,7 @@ class JobQueue:
     return 1
     """
 
-    _ack_script_sha: Optional[str] = None
+    _ack_script_sha: str | None = None
 
     def __init__(self, redis_client: redis.Redis):
         self.redis_client = redis_client
@@ -129,7 +129,7 @@ class JobQueue:
         # checks against the cardinality or length of the set
         return self.redis_client.scard(ACTIVE_BRANCHES_KEY) > 0
 
-    def get_cursor(self) -> Optional[int]:
+    def get_cursor(self) -> int | None:
         cursor = self.redis_client.get(CURSOR_KEY)
         return int(cursor) if cursor else None
 

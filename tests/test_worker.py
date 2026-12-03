@@ -455,7 +455,7 @@ class TestWorkers:
             db.add(ep)
         db.commit()
 
-        for i in range(0, 30):
+        for i in range(30):
             whl = create_webhook_log_from_dft_data(
                 webhook_endpoint_id=ep.id,
                 timestamp=datetime.utcnow() - timedelta(days=i),

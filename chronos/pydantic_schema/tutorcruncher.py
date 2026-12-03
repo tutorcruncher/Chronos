@@ -1,4 +1,4 @@
-from typing import Any, Optional
+from typing import Any
 
 from pydantic import AliasChoices, BaseModel, Field
 
@@ -65,17 +65,17 @@ class TCPublicProfileWebhook(BaseModel):
     id: int
     branch_id: int
     deleted: bool
-    first_name: Optional[str] = None
-    last_name: Optional[str] = None
-    town: Optional[str] = None
-    country: Optional[str] = None
-    review_rating: Optional[float] = None
-    review_duration: Optional[int] = None
-    location: Optional[dict] = None
-    photo: Optional[str] = None
-    extra_attributes: Optional[list[dict]] = None
-    skills: Optional[list[dict]] = None
-    labels: Optional[list[dict]] = None
-    created: Optional[str] = None
+    first_name: str | None = None
+    last_name: str | None = None
+    town: str | None = None
+    country: str | None = None
+    review_rating: float | None = None
+    review_duration: int | None = None
+    location: dict | None = None
+    photo: str | None = None
+    extra_attributes: list[dict] | None = None
+    skills: list[dict] | None = None
+    labels: list[dict] | None = None
+    created: str | None = None
     release_timestamp: str
-    request_time: Optional[int] = Field(validation_alias=AliasChoices('request_time', '_request_time'))
+    request_time: int | None = Field(validation_alias=AliasChoices('request_time', '_request_time'))

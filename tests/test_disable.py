@@ -237,11 +237,10 @@ def test_disable_already_inactive_endpoint_skipped(client: TestClient, app_db: S
     from chronos.db import engine
     from chronos.worker import _check_and_disable_endpoint_if_needed
 
-    with patch.object(settings, 'tc2_endpoint_disabled_url', notify_url):
-        with DbSession(engine) as db:
-            ep_in_session = db.get(WebhookEndpoint, ep.id)
-            _check_and_disable_endpoint_if_needed(db, ep_in_session)
-            db.commit()
+    with patch.object(settings, 'tc2_endpoint_disabled_url', notify_url), DbSession(engine) as db:
+        ep_in_session = db.get(WebhookEndpoint, ep.id)
+        _check_and_disable_endpoint_if_needed(db, ep_in_session)
+        db.commit()
 
     app_db.expire_all()
     app_db.refresh(ep)
