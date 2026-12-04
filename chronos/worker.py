@@ -110,7 +110,7 @@ async def webhook_request(
             app_logger.info('HTTP error sending webhook to %s: %s', url, httperr)
         except Exception as exc:
             # Malformed URLs, transport/assert failures from test doubles, etc. — still one delivery attempt.
-            app_logger.info('Error sending webhook to %s: %s', url, exc)
+            app_logger.info('Error sending webhook to %s: %s', url, exc, exc_info=True)
     request_data = RequestData(endpoint_id=endpoint_id, request_headers=json.dumps(headers), request_body=body.decode())
     if r is not None:
         request_data.response_headers = json.dumps(dict(r.headers))
@@ -188,9 +188,7 @@ def _is_retryable(response: RequestData) -> bool:
         return True
     if response.status_code is not None and response.status_code >= 500:
         return True
-    if not response.successful_response:
-        return True
-    return False
+    return not response.successful_response
 
 
 def _get_webhook_status(response: RequestData) -> WebhookStatus:
@@ -363,8 +361,8 @@ def _notify_endpoint_disabled(
         r.raise_for_status()
     except httpx.HTTPStatusError as e:
         app_logger.warning('Endpoint-disabled callback returned %s: %s', e.response.status_code, e.response.text)
-    except Exception as e:
-        app_logger.exception('Failed to notify %s of disabled endpoint: %s', endpoint.provider, e)
+    except Exception:
+        app_logger.exception('Failed to notify %s of disabled endpoint', endpoint.provider)
 
 
 def _check_and_disable_endpoint_if_needed(db: Session, endpoint: WebhookEndpoint) -> None:
@@ -373,7 +371,9 @@ def _check_and_disable_endpoint_if_needed(db: Session, endpoint: WebhookEndpoint
         return
     if _webhook_host_is_exempt_from_auto_disable(endpoint.webhook_url):
         return
-    window_start = datetime.utcnow() - timedelta(minutes=settings.webhook_disable_failure_window_minutes)
+    window_start = datetime.now(UTC).replace(tzinfo=None) - timedelta(
+        minutes=settings.webhook_disable_failure_window_minutes
+    )
     # Count total and failures in window
     total = db.exec(
         select(func.count())
@@ -484,7 +484,7 @@ def _resolve_send_target(loaded_payload: dict) -> tuple[Provider, int]:
     retry_kwargs={'max_retries': 3},
     retry_backoff=True,
 )
-def task_send_webhooks(payload: str | dict, url_extension: str = None):
+def task_send_webhooks(payload: str | dict, url_extension: str | None = None):
     """
     Send the webhook to the relevant endpoints (TC2 or Bobbin — resolved from the payload shape).
 
@@ -499,40 +499,42 @@ def task_send_webhooks(payload: str | dict, url_extension: str = None):
         app_logger.error('Queue is too long, qlength=%s. Check workers and speeds.', qlength)
 
     app_logger.info('Starting send webhook task for %s org %s. qlength=%s.', provider, org_id, qlength)
-    with logfire.span('Sending webhooks for {provider=} {org_id=}', provider=provider, org_id=org_id):
-        with Session(engine) as db:
-            # Endpoints for this org, scoped by provider so a TC2 branch and a Bobbin org that share
-            # an org_id integer never cross-deliver.
-            endpoints_query = select(WebhookEndpoint).where(
-                WebhookEndpoint.org_id == org_id,
-                WebhookEndpoint.active,
-                WebhookEndpoint.provider == provider,
+    with (
+        logfire.span('Sending webhooks for {provider=} {org_id=}', provider=provider, org_id=org_id),
+        Session(engine) as db,
+    ):
+        # Endpoints for this org, scoped by provider so a TC2 branch and a Bobbin org that share
+        # an org_id integer never cross-deliver.
+        endpoints_query = select(WebhookEndpoint).where(
+            WebhookEndpoint.org_id == org_id,
+            WebhookEndpoint.active,
+            WebhookEndpoint.provider == provider,
+        )
+        endpoints = db.exec(endpoints_query).all()
+
+        webhook_logs, total_success, total_failed, retry_list = asyncio.run(
+            _async_post_webhooks(endpoints, url_extension, loaded_payload)
+        )
+        for webhook_log in webhook_logs:
+            db.add(webhook_log)
+        db.commit()
+
+        # Enqueue retries (non-blocking)
+        for endpoint_id, payload_str, url_ext in retry_list:
+            task_retry_single_webhook.apply_async(
+                args=[endpoint_id, payload_str],
+                kwargs={'url_extension': url_ext, 'attempt': 1},
+                countdown=settings.webhook_retry_backoff_base_seconds,
             )
-            endpoints = db.exec(endpoints_query).all()
 
-            webhook_logs, total_success, total_failed, retry_list = asyncio.run(
-                _async_post_webhooks(endpoints, url_extension, loaded_payload)
-            )
-            for webhook_log in webhook_logs:
-                db.add(webhook_log)
-            db.commit()
-
-            # Enqueue retries (non-blocking)
-            for endpoint_id, payload_str, url_ext in retry_list:
-                task_retry_single_webhook.apply_async(
-                    args=[endpoint_id, payload_str],
-                    kwargs={'url_extension': url_ext, 'attempt': 1},
-                    countdown=settings.webhook_retry_backoff_base_seconds,
-                )
-
-            # Disable endpoints that exceed failure rate threshold
-            endpoint_ids_with_failures = {
-                log.webhook_endpoint_id for log in webhook_logs if log.status != WebhookStatus.SUCCESS
-            }
-            for endpoint in endpoints:
-                if endpoint.id in endpoint_ids_with_failures:
-                    _check_and_disable_endpoint_if_needed(db, endpoint)
-            db.commit()
+        # Disable endpoints that exceed failure rate threshold
+        endpoint_ids_with_failures = {
+            log.webhook_endpoint_id for log in webhook_logs if log.status != WebhookStatus.SUCCESS
+        }
+        for endpoint in endpoints:
+            if endpoint.id in endpoint_ids_with_failures:
+                _check_and_disable_endpoint_if_needed(db, endpoint)
+        db.commit()
     app_logger.info(
         '%s webhooks sent for %s org %s. Total Sent: %s. Total failed: %s',
         total_success + total_failed,
@@ -622,7 +624,7 @@ def _delete_old_logs_job():
     # with logfire.span('Started to delete old logs'):
     with Session(engine) as db:
         # Get all logs older than 15 days
-        date_to_delete_before = datetime.utcnow() - timedelta(days=15)
+        date_to_delete_before = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=15)
         count = get_count(date_to_delete_before)
         delete_limit = WEBHOOK_LOG_DELETE_BATCH_SIZE
         while count > 0:
@@ -693,7 +695,7 @@ def job_dispatcher_task(
     from chronos.tasks.dispatcher import check_job_wait, dispatch_cycle
 
     app_logger.info('Job dispatcher started')
-    last_wait_check = 0.0
+    last_wait_check = float('-inf')
     while True:
         try:
             if not job_queue.has_active_jobs():
@@ -748,4 +750,4 @@ def job_dispatcher_task(
 
 # Import worker_startup to register the signal handler.
 # Must be at the bottom of the file because worker_startup imports from this module.
-import chronos.tasks.worker_startup  # noqa: F401, E402
+import chronos.tasks.worker_startup  # noqa: F401

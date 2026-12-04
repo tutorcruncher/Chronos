@@ -58,15 +58,17 @@ def test_retry_on_503_then_succeeds(client: TestClient, app_db: Session):
     assert r.status_code == 200
 
     # Run the job from the queue in-process and capture retry enqueue
-    with patch.object(task_retry_single_webhook, 'apply_async') as mock_retry_apply:
-        with patch.object(task_send_webhooks, 'apply_async') as mock_send_apply:
+    with (
+        patch.object(task_retry_single_webhook, 'apply_async') as mock_retry_apply,
+        patch.object(task_send_webhooks, 'apply_async') as mock_send_apply,
+    ):
 
-            def run_task_inline(*args, **kwargs):
-                kw = kwargs.get('kwargs', kwargs)
-                task_send_webhooks(payload=kw['payload'], url_extension=kw.get('url_extension'))
+        def run_task_inline(*args, **kwargs):
+            kw = kwargs.get('kwargs', kwargs)
+            task_send_webhooks(payload=kw['payload'], url_extension=kw.get('url_extension'))
 
-            mock_send_apply.side_effect = run_task_inline
-            dispatch_cycle(batch_limit=10)
+        mock_send_apply.side_effect = run_task_inline
+        dispatch_cycle(batch_limit=10)
 
     assert mock_retry_apply.called
     call_kw = mock_retry_apply.call_args.kwargs
@@ -167,14 +169,16 @@ def test_retry_stops_after_max_attempts_and_still_checks_disable(app_db: Session
     respx.post(ep.webhook_url).mock(return_value=httpx.Response(503))
     payload_str = json.dumps(get_dft_webhook_data())
 
-    with patch('chronos.worker._check_and_disable_endpoint_if_needed') as mock_disable:
-        with patch.object(task_retry_single_webhook, 'apply_async') as mock_apply:
-            task_retry_single_webhook(
-                ep.id,
-                payload_str,
-                url_extension=None,
-                attempt=settings.webhook_retry_max_attempts,
-            )
+    with (
+        patch('chronos.worker._check_and_disable_endpoint_if_needed') as mock_disable,
+        patch.object(task_retry_single_webhook, 'apply_async') as mock_apply,
+    ):
+        task_retry_single_webhook(
+            ep.id,
+            payload_str,
+            url_extension=None,
+            attempt=settings.webhook_retry_max_attempts,
+        )
     assert not mock_apply.called
     mock_disable.assert_called_once()
     app_db.expire_all()
@@ -345,15 +349,19 @@ def test_queue_too_long_error_only_above_alert_length(client: TestClient, app_db
     respx.post(ep.webhook_url).mock(return_value=httpx.Response(200))
     payload = json.dumps(get_dft_webhook_data())
 
-    with patch.object(job_queue, 'get_celery_queue_length', return_value=settings.dispatcher_max_celery_queue + 50):
-        with patch('chronos.worker.app_logger') as mock_logger:
-            task_send_webhooks(payload=payload, url_extension=None)
+    with (
+        patch.object(job_queue, 'get_celery_queue_length', return_value=settings.dispatcher_max_celery_queue + 50),
+        patch('chronos.worker.app_logger') as mock_logger,
+    ):
+        task_send_webhooks(payload=payload, url_extension=None)
     mock_logger.error.assert_not_called()
 
     alert_length = settings.celery_queue_alert_length
-    with patch.object(job_queue, 'get_celery_queue_length', return_value=alert_length + 1):
-        with patch('chronos.worker.app_logger') as mock_logger:
-            task_send_webhooks(payload=payload, url_extension=None)
+    with (
+        patch.object(job_queue, 'get_celery_queue_length', return_value=alert_length + 1),
+        patch('chronos.worker.app_logger') as mock_logger,
+    ):
+        task_send_webhooks(payload=payload, url_extension=None)
     mock_logger.error.assert_called_once_with(
         'Queue is too long, qlength=%s. Check workers and speeds.', alert_length + 1
     )
