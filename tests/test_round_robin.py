@@ -582,6 +582,7 @@ def test_job_dispatcher_task_checks_job_wait_once_per_interval() -> None:
         patch('chronos.tasks.dispatcher.check_job_wait') as mock_check,
         patch('chronos.tasks.dispatcher.dispatch_cycle') as mock_dispatch,
         patch('time.sleep', side_effect=sleep_side_effect),
+        patch('time.monotonic', return_value=5.0),  # host booted under JOB_WAIT_CHECK_INTERVAL_SECONDS ago
         pytest.raises(SystemExit),
     ):
         job_dispatcher_task(max_celery_queue=100)

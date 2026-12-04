@@ -695,7 +695,7 @@ def job_dispatcher_task(
     from chronos.tasks.dispatcher import check_job_wait, dispatch_cycle
 
     app_logger.info('Job dispatcher started')
-    last_wait_check = 0.0
+    last_wait_check = float('-inf')
     while True:
         try:
             if not job_queue.has_active_jobs():
