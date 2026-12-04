@@ -173,6 +173,70 @@ The Bobbin columns (`provider`, `branch_id`→`org_id`, `bobbin_id`, nullable `t
 | `chronos/observability.py` | Logfire configure and instrument. |
 | `migrations/env.py`, `migrations/versions/` | Alembic env (DSN from settings, `SQLModel.metadata` target) and migration scripts. Config is in `pyproject.toml` `[tool.alembic]`. |
 
+## Claude Code tooling (`.claude/`)
+
+`.claude/agents/`, `.claude/skills/`, `.claude/tools/` and `.claude/settings.json` are committed. Everything else
+under `.claude/` (review reports, investigations, plans, UAT runs, worktrees, `settings.local.json`,
+`pii-denylist.txt`) is gitignored. The agents read this file for how Chronos works and carry their own checks.
+
+- **Agents** (`.claude/agents/`):
+  - `architect`: the five deploy questions below, round-robin fairness and backpressure, scope creep.
+  - `code-reviewer`: `tests/conftest.py` fixtures, `respx`, status-and-body assertions, a test for every new branch
+    and `except`, ruff, real-looking test data.
+  - `security-auditor`: Bearer checks, key separation, HMAC signing, SSRF through `webhook_url` and
+    `url_extension`, customer data in logs, Sentry, Logfire or `WebhookLog`, input size limits.
+  - `performance-reviewer`: `WebhookLog` growth and the batched delete, indexes, httpx limits, sessions held across
+    HTTP calls, dispatcher backpressure, Redis keys without a TTL.
+
+  Each writes a timestamped report under a gitignored directory (`.claude/{architect,reviews,security,performance}/`),
+  anchors findings to changed lines, and returns APPROVED / CHANGES_REQUESTED / DISCUSSION_NEEDED.
+- **Skills** (`.claude/skills/`):
+  - `/start-issue`: plan with the five deploy questions, stop for approval, implement (bugs test-first), review
+    loop, PR description, stop. Pushes only on an explicit go.
+  - `/bug-investigate`: read-only diagnosis that stops before any edit, then a test-first fix.
+  - `/full-review`: deterministic gates (including `full-review/celery_compat.py`), the four agents in parallel,
+    one GitHub review and a PR stamp. Report-only.
+  - `/pr-description`: the PR body, with the deploy sections Chronos needs.
+  - `/pr-uat`: runs a PR's cases, or any test described, on a local stack (web, worker, dispatcher, own database and
+    Redis db, test keys, telemetry off). Every endpoint points at a local fake receiver, so nothing is delivered to a
+    real endpoint. Publishes screenshots to the PR, or stays local with no PR.
+- **Tools** (`.claude/tools/`, standard library only): `post_pr_review.py` (one review with inline comments,
+  `CLAUDE SAYS:` prefix, dry-run first), `pr_review_stamp.py` (reviewed-commit stamp in the PR body), `pii_scan.py`
+  and `pii_guard_hook.py` (below). `uv run pytest .claude/tools/test_pii_scan.py` tests the scanner and the hook.
+  CI does not run it, because `testpaths` is `tests`.
+
+**Deploy questions.** Every plan answers each with yes or no, plus the detail:
+
+1. Schema change? A revision in `migrations/versions/`, safe for the old worker and dispatcher code.
+2. Celery or queued-job compatibility? Old tasks and `JobPayload` entries reach the new code.
+3. Caller contract change? Routes, models, status codes or auth, with an impact statement for TC2.
+4. Outbound webhook change? Payload, signature, headers, `User-Agent`, retries or auto-disable.
+5. New setting? Its env var and which of web, worker and dispatcher needs it.
+
+**Tooling facts.** Lint is `make lint` (ruff only; there is no type checker). Tests are `make test`, or
+`TESTING=True uv run pytest tests/<file>` for a scoped run. The base branch is `master`. CI uploads coverage to
+codecov, with no `fail_under`. Test runs that share `test_pg_dsn` and the Redis db break each other, so the tooling
+runs scoped tests and never starts two runs at once. The tooling never deploys, never pushes a tag and never changes
+hosting settings; it writes operator steps into the PR's deploy notes.
+
+### Customer data never reaches the repository
+
+This repository is public. Chronos handles customer data: webhook payloads, customer endpoint URLs
+(`WebhookEndpoint.webhook_url`), signing keys (`WebhookEndpoint.api_key`) and `WebhookLog` request and response
+headers and bodies. The tooling may read these from Logfire, Sentry, Postgres or Redis to diagnose a problem. It never
+writes them into code, tests, fixtures, commit messages, branch names, PR bodies, issue or review comments,
+screenshots or saved reports. Use ids (`<endpoint_id>`, `<branch_id>`, log ids, trace ids) and placeholders
+(`https://example.com/hook`, `foobar@example.org`), and quote the minimum in the terminal too. Every subagent brief
+restates this rule.
+
+`.claude/tools/pii_scan.py` enforces part of it. A PreToolUse hook in `.claude/settings.json` scans the staged diff
+before `git commit`, the outgoing commits before `git push`, and the command text and body files before `gh pr`,
+`gh issue` and `gh api` writes. It blocks on a hit, or when the scan cannot run. `post_pr_review.py` scans every
+comment before posting, and `/full-review` treats a hit as a BLOCKER. The scan recognises addresses, phone-number
+shapes, key shapes, hosting hostnames, URLs whose host is not a placeholder, local or allowlisted host, and
+`api_key`-shaped values, plus literal terms from an optional gitignored `.claude/pii-denylist.txt`. It cannot recognise
+a customer name on its own, so the written rule still applies in full.
+
 ## Updating CLAUDE.md
 
 After adding or materially changing Chronos code (behavior, HTTP API, settings, worker or dispatcher logic, data models, or observability), **review this file** and update any sections that are now inaccurate or missing. Prefer small, targeted edits to the relevant subsection. Skip updates for trivial changes that do not affect how Chronos works (typos, formatting-only refactors, renames with no semantic change).
