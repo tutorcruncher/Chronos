@@ -286,6 +286,19 @@ def test_hook_scans_file_read_by_command_substitution(repo):
     assert _run_hook("git commit -F - <<'MSG'\nscan $(cat FILE) too\nMSG", repo) == {}
 
 
+def test_hook_scans_decoded_base64_blob(repo):
+    import base64
+
+    blob = repo / 'blob.json'
+    for content, decision in ((b'Synthetic data only.\n', None), (f'hook {REAL_URL}\n'.encode(), 'deny')):
+        blob.write_text(json.dumps({'content': base64.b64encode(content).decode(), 'encoding': 'base64'}))
+        out = _run_hook(f'gh api repos/o/r/git/blobs --input {blob}', repo)
+        assert _decision(out) == decision
+    # a binary blob (a screenshot) whose base64 is full of key-shaped runs is not scanned
+    blob.write_text(json.dumps({'content': base64.b64encode(bytes(range(256)) * 4).decode(), 'encoding': 'base64'}))
+    assert _run_hook(f'gh api repos/o/r/git/blobs --input {blob}', repo) == {}
+
+
 def test_hook_blocks_when_body_file_unreadable(repo):
     out = _run_hook(f'gh pr edit 1 --body-file {repo / "missing.md"}', repo)
     assert _decision(out) == 'deny'

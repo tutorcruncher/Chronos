@@ -10,6 +10,7 @@ commands below, runs pii_scan.py over what the command is about to publish:
   git push              the diff and commit messages of every commit not yet on the upstream
                         (or origin/master when the branch has no upstream)
   gh pr create|edit|comment|review, gh issue create|edit|comment, gh api writes
+                        (a base64 `git/blobs` payload is decoded first; a binary one is skipped)
                         the command text itself, any --body-file / -F file / --input file, and any
                         file read into the command with `$(cat file)` or `$(< file)`
 
@@ -22,6 +23,8 @@ Standard library only; the scanner is imported from the same directory.
 
 from __future__ import annotations
 
+import base64
+import binascii
 import json
 import os
 import re
@@ -158,11 +161,35 @@ def _scan_git_push(tokens: list[str], cwd: Path, denylist: list[str]) -> list[pi
     return hits
 
 
+def _base64_blob(text: str) -> bytes | None:
+    """The decoded `content` of a `git/blobs` payload (`{"content": ..., "encoding": "base64"}`), else None."""
+    try:
+        payload = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(payload, dict) or payload.get('encoding') != 'base64':
+        return None
+    try:
+        return base64.b64decode(payload.get('content') or '', validate=True)
+    except (binascii.Error, ValueError) as e:
+        raise pii_scan.ScanError(f'cannot decode the base64 content: {e}') from e
+
+
 def _scan_file(path: Path, denylist: list[str]) -> list[pii_scan.Hit]:
     try:
-        return pii_scan.scan_text(path.read_text(errors='replace'), str(path), denylist)
+        text = path.read_text(errors='replace')
     except OSError as e:
         raise pii_scan.ScanError(f'cannot read {path}: {e}') from e
+    blob = _base64_blob(text)
+    if blob is None:
+        return pii_scan.scan_text(text, str(path), denylist)
+    # Base64 text looks like key-shaped tokens, so scan what it encodes. A binary blob (a screenshot) cannot be
+    # scanned by a regex: /pr-uat has a person read every image before upload.
+    try:
+        decoded = blob.decode()
+    except UnicodeDecodeError:
+        return []
+    return pii_scan.scan_text(decoded, f'{path} (decoded)', denylist)
 
 
 def _scan_gh(tokens: list[str], command: str, cwd: Path, denylist: list[str]) -> list[pii_scan.Hit]:
