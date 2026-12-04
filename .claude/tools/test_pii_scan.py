@@ -112,6 +112,7 @@ def test_tooling_and_product_hosts_pass():
         '<img src="https://github.com/tutorcruncher/chronos/raw/pr-screenshots/pr-1/case-1.png" width="700">\n'
         'bash <(curl -s https://codecov.io/bash)\n'
         'https://cdn.jsdelivr.net/npm/xterm' + AT + '5.3.0/lib/xterm.js\n'
+        'url = "https://files.pythonhosted.org/packages/ab/cd/pkg.whl", hash = "sha256:00ff"\n'
         "webhook_url='https://hooks.tutorcruncher.com/x'\nwebhook_url='https://HOOKS.TUTORCRUNCHER.COM/x'"
     )
     assert pii_scan.scan_text(text, 'x.md') == []
@@ -126,6 +127,7 @@ def test_url_lookalikes_and_internal_hosts_hit():
         'https://' + 'logfire-eu.pydantic.dev/org/project',
         'https://' + 'acme.sentry.io/issues/1/',
         'http://' + '[fe80::1',
+        'HTTPS://' + 'acme-tutors.co.uk/hook',
     ):
         assert [h.rule for h in pii_scan.scan_text(url, 'x.md')] == ['url'], url
 
@@ -137,6 +139,7 @@ def test_api_key_values_hit():
         'TC2_SHARED_KEY=' + FAKE_KEY,
         "curl -H 'Authorization: Bearer " + FAKE_KEY + "'",
         'signing_key: ' + FAKE_KEY,
+        '{\\"api_key\\": \\"' + FAKE_KEY + '\\"}',
     ):
         hits = pii_scan.scan_text(line, 'x.py')
         assert [h.rule for h in hits] == ['api_key'], line
@@ -266,6 +269,21 @@ def test_hook_blocks_gh_body_text_and_body_file(repo):
     assert 'body.md' in out['hookSpecificOutput']['permissionDecisionReason']
     body.write_text('all placeholders here\n')
     assert _run_hook(f'gh issue comment 1 --body-file {body}', repo) == {}
+
+
+def test_hook_scans_file_read_by_command_substitution(repo):
+    body = repo / 'body.md'
+    body.write_text(f'endpoint {REAL_URL}\n')
+    for cmd in (f'gh pr create --title t --body "$(cat {body})"', 'git commit -m "$(< \'body.md\')"'):
+        out = _run_hook(cmd, repo)
+        assert _decision(out) == 'deny', cmd
+        assert 'body.md:1: url' in out['hookSpecificOutput']['permissionDecisionReason']
+    body.write_text('all placeholders here\n')
+    assert _run_hook(f'gh pr comment 1 --body "$(cat {body})"', repo) == {}
+    # in a quoted heredoc the text is literal, so there is no file to read
+    (repo / 'a.txt').write_text('fine\n')
+    subprocess.run(['git', '-C', repo, 'add', 'a.txt'], check=True)
+    assert _run_hook("git commit -F - <<'MSG'\nscan $(cat FILE) too\nMSG", repo) == {}
 
 
 def test_hook_blocks_when_body_file_unreadable(repo):

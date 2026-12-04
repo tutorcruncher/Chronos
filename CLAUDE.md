@@ -47,7 +47,7 @@ All TC-facing endpoints require `Authorization: Bearer <tc2_shared_key>`.
 
 The `/bobbin/*` routes mirror these for the Bobbin product (Bearer `bobbin_shared_key`): `POST /bobbin/create-update-endpoint`, `POST /bobbin/delete-endpoint`, `POST /bobbin/send-webhook`, `GET /bobbin/{organization_id}/{bobbin_endpoint_id}/logs/{page}`. See "Bobbin webhooks" below.
 
-Request/response shapes are defined in the `chronos/pydantic_schema/` package (`tutorcruncher.py`, `bobbin.py`, `shared.py`, re-exported from `__init__.py`; e.g. `TCWebhook`, `TCPublicProfileWebhook`, `TCIntegrations`, `TCDeleteIntegration`, `BobbinIntegrations`, `BobbinDeleteIntegration`, `BobbinWebhookSend`).
+Request/response shapes are defined in the `chronos/pydantic_schema/` package (`tutorcruncher.py`, `bobbin.py`, `shared.py`, re-exported from `__init__.py`; e.g. `TCWebhook`, `TCPublicProfileWebhook`, `TCIntegrations`, `TCDeleteIntegration`, `BobbinIntegration`, `BobbinDeleteIntegration`, `BobbinWebhookSend`).
 
 ## Data Models (SQLModel / PostgreSQL)
 

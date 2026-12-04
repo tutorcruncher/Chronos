@@ -122,7 +122,7 @@ For each case, in order:
 | Auto-disable exemption | Start with `WEBHOOK_DISABLE_EXEMPT_HOSTS=127.0.0.1`; the endpoint stays active |
 | Round-robin fairness | `stack.sh stop <checkout> dispatcher`, send to two branches, `LLEN jobs:branch:<branch_id>` for each, resume, then read the delivery order in the receiver log |
 | Backpressure | Start with `DISPATCHER_MAX_CELERY_QUEUE=2`, stop the worker, send, then `LLEN celery` stays at 2 while the branch lists hold the rest |
-| Late-job alert | Start with `DISPATCHER_MAX_JOB_WAIT_SECONDS=5`, stop the worker, send, then the error line in `dispatcher.log` |
+| Late-job alert | Start with `DISPATCHER_MAX_CELERY_QUEUE=1 DISPATCHER_MAX_JOB_WAIT_SECONDS=5`, stop the worker, send three events to one branch so two stay in its list, wait over 60 s (the check runs once a minute), then the error line in `dispatcher.log` |
 | Old-log cleanup | Insert old `webhooklog` rows with `psql` (a mutation), then call `_delete_old_logs_job` directly (above) |
 | Anything else | Find the route or task in `chronos/`, call it the way its real caller does, and read the stores it writes |
 

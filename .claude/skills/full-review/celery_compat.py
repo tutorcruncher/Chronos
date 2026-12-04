@@ -9,8 +9,9 @@ Compares, between the two revisions:
 - the fields of `JobPayload` in `chronos/tasks/queue.py`, which the dispatcher reads back from Redis.
 
 Fails (exit 1) when a task name disappears (removed, renamed or moved module), when a task loses a
-parameter, when a task gains a parameter with no default, or when `JobPayload` loses a field or gains
-one with no default. Exit 2 when git cannot read a revision. Standard library only.
+parameter, when a task gains a parameter with no default, when a positional parameter moves (queued calls
+such as the retries pass `args=[...]` by position), or when `JobPayload` loses a field or gains one with
+no default. Exit 2 when git cannot read a revision. Standard library only.
 """
 
 from __future__ import annotations
@@ -25,7 +26,8 @@ QUEUE_PATH = 'chronos/tasks/queue.py'
 def _git(*args: str) -> str:
     r = subprocess.run(['git', *args], capture_output=True, text=True, check=False)
     if r.returncode != 0:
-        raise SystemExit(f'celery_compat: git {" ".join(args)} failed: {r.stderr.strip()}')
+        print(f'celery_compat: git {" ".join(args)} failed: {r.stderr.strip()}', file=sys.stderr)
+        raise SystemExit(2)
     return r.stdout
 
 
@@ -50,15 +52,16 @@ def _task_name(node: ast.FunctionDef, module: str) -> str | None:
     return None
 
 
-def _signature(node: ast.FunctionDef) -> tuple[list[str], set[str]]:
+def _signature(node: ast.FunctionDef) -> tuple[list[str], list[str], set[str]]:
+    """(all parameters, positional parameters in order, required parameters)."""
     a = node.args
     positional = a.posonlyargs + a.args
     required = {x.arg for x in positional[: len(positional) - len(a.defaults)]}
     required |= {x.arg for x, d in zip(a.kwonlyargs, a.kw_defaults) if d is None}
-    return [x.arg for x in positional + a.kwonlyargs], required
+    return [x.arg for x in positional + a.kwonlyargs], [x.arg for x in positional], required
 
 
-def tasks(sources: dict[str, str]) -> dict[str, tuple[list[str], set[str]]]:
+def tasks(sources: dict[str, str]) -> dict[str, tuple[list[str], list[str], set[str]]]:
     found = {}
     for path, src in sources.items():
         for node in ast.walk(ast.parse(src)):
@@ -82,14 +85,17 @@ def job_payload_fields(sources: dict[str, str]) -> dict[str, bool]:
 def compare(old: dict[str, str], new: dict[str, str]) -> list[str]:
     problems = []
     old_tasks, new_tasks = tasks(old), tasks(new)
-    for name, (old_params, _) in sorted(old_tasks.items()):
+    for name, (old_params, old_positional, _) in sorted(old_tasks.items()):
         if name not in new_tasks:
             problems.append(f'task {name} is gone: queued messages will fail with NotRegistered')
             continue
-        new_params, new_required = new_tasks[name]
+        new_params, new_positional, new_required = new_tasks[name]
         for p in old_params:
             if p not in new_params:
                 problems.append(f'task {name} lost parameter {p!r}: queued calls still pass it')
+        for i, p in enumerate(old_positional):
+            if p in new_positional and new_positional.index(p) != i:
+                problems.append(f'task {name} moved positional parameter {p!r}: queued calls pass it by position')
         for p in sorted(new_required - set(old_params)):
             problems.append(f'task {name} gained parameter {p!r} with no default: queued calls do not pass it')
     old_fields, new_fields = job_payload_fields(old), job_payload_fields(new)

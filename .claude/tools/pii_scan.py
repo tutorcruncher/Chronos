@@ -76,7 +76,8 @@ ALLOWED_URL_HOSTS = frozenset(
         'claude.com',  # the PR description footer
         'codecov.io',  # .github/workflows/main.yml
         'cdn.jsdelivr.net',  # /pr-uat terminal page loads xterm from here
-        'pypi.org',
+        'pypi.org',  # uv.lock
+        'files.pythonhosted.org',  # uv.lock
         # TutorCruncher's own public hosts: the CORS origins in chronos/main.py and the auto-disable
         # exemption tests. Listed exactly, so a customer subdomain is still a hit.
         'tutorcruncher.com',
@@ -122,12 +123,13 @@ HOSTNAME_RE = re.compile(
     r'redislabs\.com|rlrcp\.com)\b'
 )
 # `]` stays in: it closes an IPv6 host (`http://[::1]:8000/`).
-URL_RE = re.compile(r"""\b(?:https?|ftps?|wss?|postgres(?:ql)?|rediss?|amqps?)://[^\s'"<>`)]*""")
+URL_RE = re.compile(r"""(?i)\b(?:https?|ftps?|wss?|postgres(?:ql)?|rediss?|amqps?)://[^\s'"<>`)]*""")
 # A value given to a key field: `api_key='…'`, `"api_key": "…"`, `TC2_SHARED_KEY=…`, `signing_key: …`.
-# The name may carry a prefix (`tc2_shared_key`, `bobbin_shared_key`).
+# The name may carry a prefix (`tc2_shared_key`, `bobbin_shared_key`), and the quotes may be JSON-escaped
+# (`{\"api_key\": \"…\"}`), as in a PR body built with `jq -Rs`.
 KEY_FIELD_RE = re.compile(
-    r"""(?i)(?<![\w-])(?:\w+_)?(?:api[_-]?key|apikey|shared[_-]?key|signing[_-]?key)\b['"]?\s*[:=]\s*"""
-    r"""(b?['"])?([^\s'",;)}\]]+)"""
+    r"""(?i)(?<![\w-])(?:\w+_)?(?:api[_-]?key|apikey|shared[_-]?key|signing[_-]?key)\b\\?['"]?\s*[:=]\s*"""
+    r"""(b?\\?['"])?([^\s'",;)}\]\\]+)"""
 )
 BEARER_RE = re.compile(r"""(?i)\bBearer\s+([^\s'",;)}\]]+)""")
 BARE_TOKEN_RE = re.compile(r'(?<![\w-])[A-Za-z0-9_-]{32,}(?![\w-])')

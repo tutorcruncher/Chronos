@@ -19,8 +19,8 @@
 #   - A database or Redis on a remote host is refused before anything writes.
 #
 # Database and Redis: the stack always gets its own database (chronos_uat_<n>, built with `alembic upgrade
-# head`) and its own Redis db (never 0, which the test suite and the dev default use), on the local server
-# that pg_dsn and redis_url name. --fresh only ever touches those.
+# head`) and its own Redis db (1-15, never the configured one, claimed with a `uat:stack-owner` key so two
+# stacks never share one), on the local server that pg_dsn and redis_url name. --fresh only ever touches those.
 #
 # Any other setting a case needs goes on the environment of `start`, e.g.
 #   WEBHOOK_RETRY_BACKOFF_BASE_SECONDS=0.1 stack.sh start <checkout>
@@ -45,7 +45,7 @@ pattern() {  # the command line that identifies one of this stack's processes
     web) echo "uvicorn chronos.main:app --port $(cat "$STACK_DIR/port" 2>/dev/null || echo none)" ;;
     worker) echo "celery -A chronos.worker worker -n $STACK_NAME-worker@" ;;
     dispatcher) echo "celery -A chronos.worker worker -n $STACK_NAME-dispatcher@" ;;
-    receiver) echo "fake_receiver.py --dir $STACK_DIR" ;;
+    receiver) echo "fake_receiver.py --dir $STACK_DIR --port" ;;  # --port ends the dir: one stack's dir can prefix another's
   esac
 }
 
@@ -110,9 +110,10 @@ stop
 # Before anything writes: refuse a remote database or Redis, then derive the stack's own database and Redis db
 # on the same local servers. Prints: <admin dsn> <own dsn> <own db name> <own redis url>
 uv sync --frozen --quiet
-read -r PG_ADMIN PG_OWN OWN_DB REDIS_OWN < <(UAT_N="$n" uv run --no-sync python -c "
+read -r PG_ADMIN PG_OWN OWN_DB REDIS_OWN < <(UAT_N="$n" UAT_STACK_DIR="$STACK_DIR" uv run --no-sync python -c "
 import os, sys
 from urllib.parse import urlsplit, urlunsplit
+from redis import Redis
 from chronos.settings import Settings
 s = Settings()
 local = {'localhost', '127.0.0.1', '::1'}
@@ -124,9 +125,20 @@ pg = urlsplit(s.pg_dsn)
 db = f'chronos_uat_{n}'
 rd = urlsplit(s.redis_url)
 configured = int(rd.path.strip('/') or 0)
-redis_db = n % 15 + 1
-if redis_db == configured:
-    redis_db = redis_db % 15 + 1
+# Claim a db (1-15, never the configured one) that no other stack owns, starting from this checkout's own slot,
+# so two stacks never run each other's jobs and --fresh never flushes another stack's db.
+owner = os.environ['UAT_STACK_DIR']
+redis_db = None
+for i in range(15):
+    candidate = (n + i) % 15 + 1
+    if candidate == configured:
+        continue
+    r = Redis.from_url(urlunsplit(rd._replace(path=f'/{candidate}')))
+    if r.set('uat:stack-owner', owner, nx=True) or r.get('uat:stack-owner') == owner.encode():
+        redis_db = candidate
+        break
+if redis_db is None:
+    sys.exit('refusing to start: every Redis db 1-15 is owned by another /pr-uat stack; stop one first')
 print(urlunsplit(pg._replace(path='/postgres')), urlunsplit(pg._replace(path='/' + db)), db,
       urlunsplit(rd._replace(path=f'/{redis_db}')))
 ")
@@ -154,6 +166,7 @@ export PGGSSENCMODE=disable
 if [ -n "$OPTION" ]; then
   PGOPTIONS=--client-min-messages=warning psql "$PG_ADMIN" -qc "DROP DATABASE IF EXISTS $OWN_DB WITH (FORCE)"
   redis-cli -u "$REDIS_OWN" FLUSHDB >/dev/null
+  redis-cli -u "$REDIS_OWN" SET uat:stack-owner "$STACK_DIR" >/dev/null
   rm -f "$STACK_DIR/receiver-requests.jsonl" "$STACK_DIR/"{web,worker,dispatcher,receiver}.log
 fi
 psql "$PG_ADMIN" -tAc "SELECT 1 FROM pg_database WHERE datname = '$OWN_DB'" | grep -q 1 \
@@ -216,6 +229,17 @@ HELPER
 
 for _ in $(seq 40); do
   if curl -fsS --noproxy '*' "http://127.0.0.1:$PORT/" >/dev/null 2>&1; then
+    # Another stack starting at the same moment can take a port between free_port and bind: then this stack's
+    # process has exited and the answer came from the other one. Every process must still be running.
+    sleep 1
+    for name in $PROCESSES; do
+      if ! kill -0 "$(cat "$STACK_DIR/$name.pid")" 2>/dev/null; then
+        echo "$name FAILED to start (port taken?): $STACK_DIR/$name.log" >&2
+        tail -20 "$STACK_DIR/$name.log" >&2
+        stop
+        exit 1
+      fi
+    done
     cat "$STACK_DIR/summary"
     exit 0
   fi

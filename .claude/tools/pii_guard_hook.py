@@ -5,11 +5,13 @@ Wired up in .claude/settings.json for the Bash tool. Reads the hook JSON on stdi
 commands below, runs pii_scan.py over what the command is about to publish:
 
   git commit            the staged diff (plus the working tree with -a), anything a `git add` earlier
-                        in the same command will stage, and the message (-m, -F file or heredoc)
+                        in the same command will stage, and the message (-m, -F file, heredoc or
+                        `$(cat file)`)
   git push              the diff and commit messages of every commit not yet on the upstream
                         (or origin/master when the branch has no upstream)
   gh pr create|edit|comment|review, gh issue create|edit|comment, gh api writes
-                        the command text itself and any --body-file / -F file / --input file
+                        the command text itself, any --body-file / -F file / --input file, and any
+                        file read into the command with `$(cat file)` or `$(< file)`
 
 A hit, or a scan that cannot run (unreadable body file, no ref to diff against, git failure),
 returns a `deny` decision with the `path:line: rule` list. Text piped in on stdin cannot be seen,
@@ -37,6 +39,8 @@ GH_ISSUE_WRITE = {'create', 'edit', 'comment'}
 GH_API_WRITE_FLAGS = {'-f', '-F', '--field', '--raw-field', '--input'}
 SEGMENT_SPLIT = re.compile(r'\s*(?:&&|\|\||;|\||\n)\s*')
 ENV_PREFIX = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*=')
+# `--body "$(cat body.md)"` or `-m "$(< msg.txt)"`: the text comes from a file the command line does not show.
+SUBSTITUTED_FILE = re.compile(r"""\$\(\s*(?:cat\s+|<\s*)(['"]?)([^\s'")]+)\1\s*\)""")
 HEREDOC = re.compile(r"""<<-?\s*(['"]?)(\w+)\1[^\n]*\n.*?^\s*\2\s*$""", re.DOTALL | re.MULTILINE)
 
 
@@ -111,6 +115,15 @@ def _push_base(cwd: Path) -> str:
     )
 
 
+def _scan_substituted_files(command: str, cwd: Path, denylist: list[str]) -> list[pii_scan.Hit]:
+    # a quoted heredoc (<<'EOF') is literal text: the shell runs no substitution inside it
+    command = HEREDOC.sub(lambda m: m.group(0).split('\n', 1)[0] if m.group(1) else m.group(0), command)
+    hits = []
+    for m in SUBSTITUTED_FILE.finditer(command):
+        hits += _scan_file(cwd / os.path.expanduser(m.group(2)), denylist)
+    return hits
+
+
 def _scan_git_add(tokens: list[str], cwd: Path, denylist: list[str]) -> list[pii_scan.Hit]:
     """What `git add` will stage: this hook runs before the command, so the index does not show it yet."""
     paths = [t for t in tokens[2:] if not t.startswith('-')]
@@ -126,6 +139,7 @@ def _scan_git_commit(tokens: list[str], command: str, cwd: Path, denylist: list[
         hits += pii_scan.scan_diff(_run(['git', 'diff', 'HEAD'], cwd), denylist)
     for msg in _flag_value(tokens, '-m', '--message'):
         hits += pii_scan.scan_text(msg, '<commit message>', denylist)
+    hits += _scan_substituted_files(command, cwd, denylist)
     for f in _flag_value(tokens, '-F', '--file'):
         if f != '-':
             hits += _scan_file(cwd / f, denylist)
@@ -153,6 +167,7 @@ def _scan_file(path: Path, denylist: list[str]) -> list[pii_scan.Hit]:
 
 def _scan_gh(tokens: list[str], command: str, cwd: Path, denylist: list[str]) -> list[pii_scan.Hit]:
     hits = pii_scan.scan_text(command, '<command>', denylist)
+    hits += _scan_substituted_files(command, cwd, denylist)
     files = _flag_value(tokens, '--body-file', '--input')
     if tokens[1:2] == ['api']:
         files += [v[1:] for v in _flag_value(tokens, '-F', '--field') if v.startswith('@')]
