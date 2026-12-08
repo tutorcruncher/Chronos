@@ -1,6 +1,5 @@
 import datetime
 from enum import StrEnum
-from typing import Optional
 
 from sqlalchemy import UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB
@@ -34,10 +33,10 @@ class WebhookEndpoint(SQLModel, table=True):
 
     __table_args__ = (UniqueConstraint('org_id', 'bobbin_id', name='uq_org_bobbin'),)
 
-    id: Optional[int] = Field(default=None, primary_key=True)
+    id: int | None = Field(default=None, primary_key=True)
     provider: str  # required; a Provider value ('tutorcruncher' | 'bobbin')
-    tc_id: Optional[int] = Field(default=None, unique=True)  # set for TC2 endpoints
-    bobbin_id: Optional[int] = Field(default=None)  # bobbin-api WebhookEndpoint.id, set for Bobbin endpoints
+    tc_id: int | None = Field(default=None, unique=True)  # set for TC2 endpoints
+    bobbin_id: int | None = Field(default=None)  # bobbin-api WebhookEndpoint.id, set for Bobbin endpoints
     name: str
     org_id: int  # TC2 branch_id OR Bobbin organization_id, depending on provider
     webhook_url: str
@@ -56,13 +55,13 @@ class WebhookLog(SQLModel, table=True):
     The model for the webhook log table
     """
 
-    id: Optional[int] = Field(default=None, primary_key=True)
-    request_headers: Optional[dict] = Field(nullable=True, sa_type=JSONB)
-    request_body: Optional[dict] = Field(nullable=True, sa_type=JSONB)
-    response_headers: Optional[dict] = Field(nullable=True, sa_type=JSONB)
-    response_body: Optional[dict] = Field(nullable=True, sa_type=JSONB)
+    id: int | None = Field(default=None, primary_key=True)
+    request_headers: dict | None = Field(nullable=True, sa_type=JSONB)
+    request_body: dict | None = Field(nullable=True, sa_type=JSONB)
+    response_headers: dict | None = Field(nullable=True, sa_type=JSONB)
+    response_body: dict | None = Field(nullable=True, sa_type=JSONB)
     status: str
-    status_code: Optional[int]
+    status_code: int | None
     timestamp: datetime.datetime = Field(default_factory=datetime.datetime.utcnow, nullable=False, index=True)
 
     webhook_endpoint_id: int | None = Field(default=None, foreign_key='webhookendpoint.id', index=True)

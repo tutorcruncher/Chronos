@@ -52,7 +52,7 @@ def _extract_branch_id(webhook_payload: dict) -> int:
 def send_webhooks(
     webhook: TCWebhook | TCPublicProfileWebhook,
     authorisation: Annotated[HTTPAuthorizationCredentials, Depends(security)],
-    url_extension: str = None,
+    url_extension: str | None = None,
 ) -> dict:
     """
     Send webhooks to the relevant endpoints
@@ -84,7 +84,7 @@ def send_webhooks(
 async def send_webhook_with_extension(
     webhook: TCPublicProfileWebhook,
     authorisation: Annotated[HTTPAuthorizationCredentials, Depends(security)],
-    url_extension: str = None,
+    url_extension: str,
 ) -> dict:
     """
     Receive webhook payloads from TC and send them out to the relevant other endpoints
@@ -119,7 +119,7 @@ async def send_webhook(
 async def create_update_endpoint(
     integration_list: TCIntegrations,
     authorisation: Annotated[HTTPAuthorizationCredentials, Depends(security)],
-    db: Session = Depends(get_session),
+    db: Annotated[Session, Depends(get_session)],
 ) -> dict:
     """
     Receive a payload of data that describes an end point and either create or update that end point in Chronos
@@ -155,7 +155,7 @@ async def create_update_endpoint(
 async def delete_endpoint(
     delete_data: TCDeleteIntegration,
     authorisation: Annotated[HTTPAuthorizationCredentials, Depends(security)],
-    db: Session = Depends(get_session),
+    db: Annotated[Session, Depends(get_session)],
 ):
     """
     Receive a payload of data that describes an end point and delete that end point in Chronos
@@ -190,7 +190,7 @@ async def get_logs(
     tc_id: int,
     page: int,
     authorisation: Annotated[HTTPAuthorizationCredentials, Depends(security)],
-    db: Session = Depends(get_session),
+    db: Annotated[Session, Depends(get_session)],
 ):
     """
     Receive a payload of data that describes an end point and delete that end point in Chronos
