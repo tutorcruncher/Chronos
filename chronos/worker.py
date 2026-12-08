@@ -108,9 +108,9 @@ async def webhook_request(
             app_logger.info('Timeout error sending webhook to %s: %s', url, terr)
         except httpx.HTTPError as httperr:
             app_logger.info('HTTP error sending webhook to %s: %s', url, httperr)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             # Malformed URLs, transport/assert failures from test doubles, etc. — still one delivery attempt.
-            app_logger.info('Error sending webhook to %s: %s', url, exc, exc_info=True)
+            app_logger.info('Error sending webhook to %s: %s', url, exc)
     request_data = RequestData(endpoint_id=endpoint_id, request_headers=json.dumps(headers), request_body=body.decode())
     if r is not None:
         request_data.response_headers = json.dumps(dict(r.headers))
@@ -361,8 +361,8 @@ def _notify_endpoint_disabled(
         r.raise_for_status()
     except httpx.HTTPStatusError as e:
         app_logger.warning('Endpoint-disabled callback returned %s: %s', e.response.status_code, e.response.text)
-    except Exception:
-        app_logger.exception('Failed to notify %s of disabled endpoint', endpoint.provider)
+    except Exception as e:
+        app_logger.exception('Failed to notify %s of disabled endpoint: %s', endpoint.provider, e)  # noqa: TRY401
 
 
 def _check_and_disable_endpoint_if_needed(db: Session, endpoint: WebhookEndpoint) -> None:
