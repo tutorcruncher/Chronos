@@ -1698,3 +1698,57 @@ def test_hook_scans_a_branch_made_from_a_detached_head_and_pushed_by_pattern(lea
     _git(leak, 'checkout', '-q', '--detach', 'leaky')
     _git(leak, 'branch', '-qD', 'leaky')
     assert 'l.txt:1: phone' in _reason(_run_hook("git branch newb && git push origin 'refs/heads/*'", leak))
+
+
+# --- round 9 -----------------------------------------------------------------------------------------------------
+
+PLANTED_PUSH = 'git push origin leaky'
+
+
+def test_hook_refuses_interpreters_that_run_git_from_bundled_flags_or_data(leak):
+    for cmd in (
+        f'perl -le \'system("{PLANTED_PUSH}")\'',
+        f'perl -ne \'system "{PLANTED_PUSH}"\'',
+        f'ruby -we \'system "{PLANTED_PUSH}"\'',
+        f'python3 -uc "import os; os.system(\'{PLANTED_PUSH}\')"',
+        f"node -pe \"require('child_process').execSync('{PLANTED_PUSH}')\"",
+        f'php -R \'shell_exec("{PLANTED_PUSH}");\'',
+        f'perl -e \'system ("{PLANTED_PUSH}")\'',
+        f'perl -e \'open(F, " |{PLANTED_PUSH}")\'',
+        f'echo "import os; os.system(\'{PLANTED_PUSH}\')" | python3 /dev/stdin',
+        f'python3 <(echo "import os; os.system(\'{PLANTED_PUSH}\')")',
+        f"awk '{{system($0)}}' <<< '{PLANTED_PUSH}'",
+        f"echo '{PLANTED_PUSH}' | python3 -c 'import os, sys; os.system(sys.stdin.read())'",
+        f"echo '{PLANTED_PUSH}' | python3 -c 'import sys; exec(sys.stdin.read())'",
+        f"python3 -c 'import subprocess, sys; subprocess.run(sys.argv[1].split())' '{PLANTED_PUSH}'",
+        f"command -p sqlite3 notes.db '.system {PLANTED_PUSH}'",
+        f"sqlite3 notes.db <<'EOF'\n.system {PLANTED_PUSH}\nEOF",
+        f"make -f - <<'EOF'\nall:\n\t{PLANTED_PUSH}\nEOF",
+        'echo all: | make -f - && git status',
+        "X=git; trap 'command $X push origin leaky' EXIT; git status",
+        "trap 'command $Y push origin leaky' EXIT; git status",
+    ):
+        assert 'could not run' in _reason(_run_hook(cmd, leak)), cmd
+
+
+def test_hook_allows_round_9_commands(leak):
+    for cmd in (
+        'man git-push',
+        'man git-commit | col -b | head -40',
+        "cd \"$(git rev-parse --show-toplevel)\" && python3 - <<'EOF'\nimport subprocess\nprint(subprocess.check_output(['ls']))\nEOF",
+        "git diff --stat; python3 - <<'EOF'\nimport subprocess\nsubprocess.run(['ruff', 'check'])\nEOF",
+        'git commit --allow-empty -m "GIT_EDITOR=git is not used"',
+        'git grep -P -e man',
+        'git status && cd . && echo "$(date)" && git push origin master',
+        'test -d . && cd . || exit 1; git push origin master',
+        'gh pr view 150 --json body | python3 -c "import json, subprocess, sys; print(1)"',
+        "perl -e'print 1' && git status",
+        'python3 -m json.tool notes.json && git status',
+        'python3 scripts/report.py && git status',
+        "awk -F, -v n=1 '{print $1}' notes.csv && git status",
+        'trap -p; trap - EXIT; trap \'rm -f "$T"\' EXIT; git status',
+        'timeout -s KILL 10 grep -rn "git push" .',
+        "trap 'DONE=1' EXIT; git status",
+        "make -f - <<'EOF'\nall:\n\techo built\nEOF\ngit status",
+    ):
+        assert _run_hook(cmd, leak) == {}, cmd

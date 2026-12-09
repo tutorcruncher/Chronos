@@ -46,7 +46,7 @@ GIT_TEXT = re.compile(
     r"|['\"](?:git|gh)['\"]\s*,"  # a program run in list form: ['git', 'push']
 )
 # Interpreters whose inline program (-c, -e, a heredoc) may run git: refused when it starts a process and names git
-INTERPRETER = re.compile(r'^(?:python[\d.]*|node|nodejs|ruby|perl|php|deno|bun|osascript|g?awk|mawk|nawk)$')
+INTERPRETER = re.compile(r'^(?:python[\d.]*|node|nodejs|ruby|perl|php|deno|bun|osascript|g?awk|mawk|nawk|sqlite3)$')
 # a call that starts a process, so prose that only names `system` or `exec` is not one
 RUNS_PROCESS = re.compile(
     r'\b(?:subprocess\.\w|(?:import|from)\s+subprocess\b|__import__\s*\(\s*[\'"]subprocess|'
@@ -54,14 +54,15 @@ RUNS_PROCESS = re.compile(
     r'create_subprocess_\w+|pexpect\.|child_process|(?:exec|execFile|spawn)(?:Sync)?\(|execa\s*\(|Popen\s*\(|'
     r'IO\.popen|Open3\.|(?:shell_exec|passthru|proc_open|popen)\s*\(|Bun\.(?:spawn|\$)|Deno\.(?:Command|run)\b|'
     r'do shell script)'
-    r"|\b(?:system|exec)(?:\(|\s+[\"'])"
+    r"|\b(?:system|exec)(?:\(|\s+\(?\s*[\"'$@])"
 )
 # perl, ruby and php also run a command in backticks, qx() or %x(); awk pipes to one
 RUNS_PROCESS_BY = {
-    'perl': re.compile(r'`\s*(?:[\w./-]*/)?(?:git|gh)\b|\bqx\b' r"|\bopen\b[^;]{0,500}?(?:\|\s*[\"']|[\"']-?\|)"),
+    'perl': re.compile(r'`\s*(?:[\w./-]*/)?(?:git|gh)\b|\bqx\b' r"|\bopen\b[^;]{0,500}?(?:\|\s*[\"']|[\"']\s*-?\|)"),
     'ruby': re.compile(r'`\s*(?:[\w./-]*/)?(?:git|gh)\b|%x'),
     'php': re.compile(r'`\s*(?:[\w./-]*/)?(?:git|gh)\b'),
     'awk': re.compile(r"\|\s*getline|\|\s*[\"']"),
+    'sqlite': re.compile(r'(?m)^\s*\.(?:system|shell)\b'),
 }
 GIT_NAME = re.compile(r"(?:^|[\s'\"`(\[{<,/|])(?:git|gh)(?=$|[\s'\"`)\]}>,;])")
 # Run the program named in a variable: PAGER='git push' git log
@@ -657,32 +658,37 @@ def scan_file(path: Path, denylist: list[str]) -> list:
     return pii_scan.scan_text(_decode(blob), f'{path} (decoded)', denylist)
 
 
-# wrapper options whose value is the next word
-WRAPPER_VALUE_OPTIONS = {'-u', '-g', '-U', '-C', '-D', '-h', '-p', '-s', '-k', '--signal', '--kill-after', '-n', '-c'}
-# the option that gives each interpreter its program as the next word
-CODE_FLAGS = {
-    'python': ('-c',), 'node': ('-e', '-p', '--eval', '--print'), 'nodejs': ('-e', '-p', '--eval', '--print'),
-    'ruby': ('-e',), 'perl': ('-e', '-E'), 'php': ('-r',), 'deno': ('eval',), 'bun': ('-e', '--eval'),
-    'osascript': ('-e',), 'awk': (),
+# each wrapper's options whose value is the next word: `sudo -u nobody grep`, `timeout -s KILL 10 grep`
+WRAPPER_VALUE_OPTIONS = {
+    'sudo': {'-u', '-g', '-U', '-C', '-D', '-h', '-p', '-r', '-t', '-T'}, 'doas': {'-u', '-C'},
+    'timeout': {'-s', '--signal', '-k', '--kill-after'}, 'gtimeout': {'-s', '--signal', '-k', '--kill-after'},
+    'nice': {'-n', '--adjustment'}, 'ionice': {'-c', '-n', '-p', '-P', '-u'}, 'stdbuf': {'-i', '-o', '-e'},
+    'env': {'-u', '--unset', '-C', '--chdir'},
 }  # fmt: skip
 
 
-def _program_words(kind: str, args: list[str]) -> tuple[list[str], bool]:
-    """The words that hold an interpreter's program, and whether it reads the program from stdin.
-    `python3 -c CODE`, `perl -e CODE`, `awk 'PROGRAM' file`; `python3 -` or a bare `python3` reads stdin;
-    a script file is not read."""
-    flags = CODE_FLAGS.get(kind, ())
-    code = [args[i + 1] for i in range(len(args) - 1) if args[i] in flags]
-    code += [a[2:] for a in args if len(a) > 2 and a[:2] in flags]  # perl -e'...'
-    if code or (kind == 'python' and '-m' in args):
-        return code, False
-    if kind == 'awk':
-        rest = [
-            a for i, a in enumerate(args) if not a.startswith('-') and (i == 0 or args[i - 1] not in ('-F', '-v', '-f'))
-        ]
-        return rest[:1], False
-    positional = [a for a in args if not a.startswith('-') or a == '-']
-    return [], not positional or positional[0] == '-'
+def _run_index(words: list[Word]) -> int:
+    """The index of the word that runs, past wrappers, their options and values, and assignments:
+    `sudo -u nobody grep` -> 3, `env A=1 man ls` -> 2. len(words) when only wrappers are given."""
+    names = [os.path.basename(w.text) for w in words]
+    i, wrapper = 0, ''
+    while i < len(names) and (
+        names[i] in WRAPPERS or names[i].startswith('-') or names[i].isdigit() or ASSIGNMENT.match(names[i])
+    ):
+        if names[i] in WRAPPERS:
+            wrapper = names[i]
+        i += 2 if names[i] in WRAPPER_VALUE_OPTIONS.get(wrapper, ()) else 1
+    return i
+
+
+def _cut_substitutions(w: Word) -> str:
+    """The word without its $(...) and `...`: those run as their own commands, and their output is not text
+    the line wrote."""
+    text = w.text
+    for e in w.expansions:
+        if e.startswith(('$(', '`')):
+            text = text.replace(e, ' ')
+    return text
 
 
 def _command_name(text: str) -> str:
@@ -696,14 +702,10 @@ def _runs_a_search(words: list[Word]) -> bool:
     """Whether the command searches text: `grep "git push"`, also past wrappers (`timeout 10 grep`, `env LC_ALL=C
     grep`) and as what `xargs` or `find -exec` runs."""
     names = [os.path.basename(w.text) for w in words]
-    i = 0
-    while i < len(names) and (
-        names[i] in WRAPPERS or names[i].startswith('-') or names[i].isdigit() or ASSIGNMENT.match(names[i])
-    ):
-        i += 2 if names[i] in WRAPPER_VALUE_OPTIONS else 1
+    i = _run_index(words)
     if i >= len(names):
         return False
-    if names[i] in ARG_COMMANDS and names[i] != 'man':  # `man -P` runs its pager
+    if names[i] in ARG_COMMANDS:  # `man -P` is refused before this
         return True
     if names[i] == 'xargs':
         return next((n for n in names[i + 1 :] if not n.startswith('-')), '') in ARG_COMMANDS
@@ -757,7 +759,7 @@ class Scanner:
         self.branch = False  # the current command is in a conditional branch or a loop
         self.cond_depth = 0  # how many if, while, until, for, select or case bodies the command is inside
         self.cd_in_chain: set[tuple] = set()  # scopes whose `a && cd x` holds only until the && chain ends
-        self.plain: list[str] = []  # each word and heredoc of the line as written, for interpreter programs
+        self.plain: list[str] = []  # each word and heredoc the line wrote, except git and gh commands
         self.decoded: list[str] = []  # the words as the shell reads them: quotes joined, $'..' decoded, braces
         self.next_scope = 0
         self.cache: dict[tuple, object] = {}
@@ -936,7 +938,8 @@ class Scanner:
             if cmd.after != '&&' and not stops:
                 # `a && cd x; git push`, `a && cd x || echo; git push`, `a && cd x && (true); git push`: when a
                 # fails, the push runs where the shell was
-                for chain in [c for c in self.cd_in_chain if full[: len(c)] == c]:
+                # only scopes this list runs in: `$(date)` inside `a && cd x && echo "$(date)"` ends nothing
+                for chain in [full[:n] for n in range(len(scope), len(full) + 1) if full[:n] in self.cd_in_chain]:
                     self.cd_in_chain.discard(chain)
                     self.cwd_by_scope[chain] = None
 
@@ -950,7 +953,10 @@ class Scanner:
         for raw in cmd.expansions():
             if m := re.match(r'\$\{(\w+):{0,2}=', raw):  # ${B:=...} assigns B
                 self.vars[m.group(1)] = None
-        self.plain += [w.text for w in cmd.words + cmd.herestrings] + [h.body for h in cmd.heredocs]
+        # `echo ... > notes.txt` writes to a file, not to a pipe
+        runs = _command_name(next(iter(cmd.words[_run_index(cmd.words) :]), Word('')).text)
+        if runs not in ('git', 'gh') and not (cmd.writes and not cmd.piped):
+            self.plain += [_cut_substitutions(w) for w in cmd.words + cmd.herestrings] + [h.body for h in cmd.heredocs]
         for w in cmd.words + cmd.herestrings:
             self.decoded += _brace_variants(w.text)
         self.decoded += [h.body.replace('\\\n', '') for h in cmd.heredocs]
@@ -1051,11 +1057,14 @@ class Scanner:
         interpreter = next((i for i, w in enumerate(head) if INTERPRETER.match(os.path.basename(w.text))), None)
         if interpreter is not None:
             kind = re.sub(r'^[gmn](?=awk)|[\d.]+$', '', os.path.basename(words[interpreter].text))
-            code, stdin = _program_words(kind, [w.text for w in words[interpreter + 1 :]])
-            program = code + [h.body for h in cmd.heredocs] + [w.text for w in cmd.herestrings]
-            if stdin:
-                # `printf '%s' 'import os; os.sys' 'tem(...)' | python3`: the program is text the line wrote
-                # before, maybe across words, in a `{ ...; }` group, or through `| (python3 -)` or `| eval`
+            # its own words, here-strings and heredocs, also joined: `perl -le 'system ...'`,
+            # `python3 -c 'subprocess.run(sys.argv[1].split())' 'git push'`, `awk '{system($0)}' <<< 'git push'`
+            own = [_cut_substitutions(w) for w in words[interpreter + 1 :] + cmd.herestrings]
+            own += [h.body for h in cmd.heredocs]
+            program = own + [' '.join(own)]
+            if not (cmd.heredocs or cmd.herestrings or cmd.stdin_files):
+                # its stdin may be text the line wrote: `printf '%s' 'import os; os.sys' 'tem(...)' | python3`,
+                # `echo 'git push' | python3 -c 'os.system(sys.stdin.read())'`, `| python3 /dev/stdin`
                 program += [''.join(self.plain), '\n'.join(self.plain)]
             extra = RUNS_PROCESS_BY.get(kind)
             if any((RUNS_PROCESS.search(t) or (extra and extra.search(t))) and GIT_NAME.search(t) for t in program):
@@ -1063,11 +1072,15 @@ class Scanner:
                     f'`{os.path.basename(words[interpreter].text)}` runs a program that starts git or gh, which the '
                     'hook cannot check; run git or gh directly'
                 )
-        if any(os.path.basename(w.text) == 'man' for w in words) and any(
-            w.text.startswith(('-P', '--pager')) for w in words
-        ):
+        man = next((i for i, w in enumerate(head) if os.path.basename(w.text) == 'man'), None)
+        if name == 'make' and any(w.text in ('-', '/dev/stdin') for w in args):
+            if any(GIT_NAME.search(t) for t in [h.body for h in cmd.heredocs] + [w.text for w in cmd.herestrings]):
+                raise ScanError('`make -f -` runs a recipe that starts git or gh, which the hook cannot check')
+            if not (cmd.heredocs or cmd.herestrings or cmd.stdin_files):
+                raise ScanError('`make -f -` reads a makefile from a pipe, which the hook cannot check')
+        if man is not None and any(w.text.startswith(('-P', '--pager')) for w in head[man + 1 :]):
             raise ScanError('`man -P` runs a pager command the hook cannot check')
-        for w in words[1:]:
+        for w in words[1 : _run_index(words)]:
             if ASSIGNMENT.match(w.text):  # env MANPAGER=... man ls
                 self.check_program_env(w, cwd)
         if k is None:
@@ -1132,8 +1145,11 @@ class Scanner:
             words = [w for w in c.words if w.text not in RESERVED and not ASSIGNMENT.match(w.text)]
             if not words:
                 continue
-            name = self.resolve(words[0], cwd)
-            if name is None or _command_name(name) in {'git', 'gh', 'eval', 'source', '.'} | SHELLS:
+            names = [self.resolve(w, cwd) for w in words]
+            if None in names[: _run_index(words) + 1]:
+                raise ScanError('`trap` runs a command the hook cannot resolve')
+            name = (names + [''])[_run_index([Word(n or '') for n in names])]
+            if _command_name(name) in {'git', 'gh', 'eval', 'source', '.'} | SHELLS:
                 raise ScanError('`trap` runs git, gh, a shell or eval at exit, which the hook cannot check')
 
     def check_program_env(self, w: Word, cwd: Path | None) -> None:
@@ -1483,7 +1499,9 @@ class Scanner:
                 sources.append('--glob=' + (src if src.startswith('refs/') else 'refs/heads/' + src))
                 if src.startswith('refs/tags/'):
                     tags.add('*')
-                elif any(r == self.repo(cwd) and k == 'branch' for (r, _), (k, _, _) in self.ref_alias.items()):
+                elif 'HEAD' not in sources and any(
+                    r == self.repo(cwd) and k == 'branch' for (r, _), (k, _, _) in self.ref_alias.items()
+                ):
                     sources.append('HEAD')  # a branch this line made from a detached HEAD
             else:
                 if (self.repo(cwd), src) in self.ref_alias:

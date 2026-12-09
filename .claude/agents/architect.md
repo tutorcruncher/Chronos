@@ -102,11 +102,11 @@ per-branch Redis lists (`chronos/tasks/queue.py`) reach the new dispatcher.
   backpressure reads an empty list.
 - The broker and the `cache` client must use the same Redis db: `get_celery_queue_length` reads
   `LLEN celery` through `cache` (`chronos/worker.py:56`, `chronos/tasks/queue.py`).
-  - Moving the broker (`broker=`, `broker_url`, `-b`, or the `CELERY_BROKER_URL` variable) strands
+  - Moving the broker (`broker=`, `broker_url`, or the `CELERY_BROKER_URL` variable) strands
     the tasks queued in the old db, and the length still reads the old db, so it never falls. Below
     `dispatcher_max_celery_queue` backpressure never pauses. At or above it, the loop sleeps on every
-    pass. A plain `BROKER_URL` variable does the same for the `celery` command only, so it parts web
-    (uvicorn) from the worker and the dispatcher.
+    pass. A `-b` flag or a plain `BROKER_URL` variable does the same for the `celery` command only, so
+    it parts web (uvicorn) from the worker and the dispatcher.
   - Moving one direction (`broker_read_url`, `broker_write_url`, or the `CELERY_BROKER_READ_URL` and
     `CELERY_BROKER_WRITE_URL` variables) parts the producers from the workers: new tasks go to a db
     that no worker reads.

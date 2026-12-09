@@ -44,16 +44,18 @@ Text the hook cannot see is refused instead of trusted: stdin that is not a here
 `< file` redirect; a text flag, file path, `cd` target or command name filled from a variable or command it
 cannot resolve; `xargs` or `find -exec` into a write; a shell reading its script from a pipe; a git or gh
 command handed as text to another program (`trap '...' EXIT`, `git rebase -x`) except to a search
-(`grep`, `sed`, `awk '/git push/'`, also behind `timeout`, `env` or `find -exec`); an interpreter program
-that starts a process and names git or gh (python, node, ruby, perl, php, deno, bun, osascript or awk: its
-`-c` or `-e` code, a heredoc or a here-string; for a bare `python3` or `python3 -` that reads stdin, the text
-of the whole line); `man -P`, also behind a wrapper; a pager, editor or ssh program variable that names git or
-gh, set before the command, with `export` or with `env`; a `trap` whose command is git, gh, `eval`, `source`,
-a shell or a name it cannot resolve; a git
-subcommand or alias chain it does not know (`git send-pack`); a command name that is a pattern (`gi[t]`);
-and GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE, GIT_CONFIG_*, `--config-env` or `git -c alias.*|remote.*|push.*`
-(and other keys that run a program, such as core.pager or core.editor) changing what git does. The
-denylist is read from .claude/pii-denylist.txt next to this hook, wherever the command runs.
+(`grep`, `sed`, `awk '/git push/'`, also behind `timeout`, `env` or `find -exec`); an interpreter that
+starts a process and names git or gh (python, node, ruby, perl, php, deno, bun, osascript, awk or sqlite3:
+in its own words, heredoc and here-string, each and joined, so `perl -le`, `python3 -uc` and data passed as
+an argument count; with no heredoc, here-string or `< file` of its own, also in the text the rest of the line
+wrote, except git and gh commands and output sent to a file); `make -f -` with a recipe that names git or gh,
+or fed by a pipe; `man -P`, also behind a wrapper; a pager, editor or ssh program variable that names git
+or gh, set before the command, with `export` or with `env`; a `trap` whose command, past wrappers, is git,
+gh, `eval`, `source`, a shell or a name it cannot resolve; a git subcommand or alias chain it does not know
+(`git send-pack`); a command name that is a pattern (`gi[t]`); and GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE,
+GIT_CONFIG_*, `--config-env` or `git -c alias.*|remote.*|push.*` (and other keys that run a program, such as
+core.pager or core.editor) changing what git does. The denylist is read from .claude/pii-denylist.txt next to
+this hook, wherever the command runs.
 
 A hit, or a scan that cannot run (unreadable file, no remote-tracking ref, git failure, a crash, bad hook
 input), returns a `deny` decision with the `path:line: rule` list. Values are never printed. A script file
