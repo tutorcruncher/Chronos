@@ -12,7 +12,7 @@ and by the review skills.
   pii_scan.py --diff [FILE]            scan the ADDED lines of a unified diff (stdin by default)
   pii_scan.py --staged                 scan `git diff --cached`
   pii_scan.py --range <rev-range>      scan `git diff <rev-range>`, e.g. origin/master...HEAD
-  pii_scan.py ... --denylist PATH      literal terms to flag (default: .claude/pii-denylist.txt)
+  pii_scan.py ... --denylist PATH      literal terms to flag (default: the .claude/pii-denylist.txt beside these tools)
 
 Exit 0 when clean, 1 on a hit, 2 when the scan could not run. Hits print as `path:line: rule`
 WITHOUT the matched value, so the output itself is safe to paste anywhere.
@@ -159,7 +159,8 @@ DIFF_PLAIN = [
 # (a byte that is not UTF-8 reads as U+FFFD), so a text file named notes.png is still scanned.
 IMAGE_TEXT_MAGIC = re.compile('^(?:\ufffdPNG|GIF8[79]a|\ufffd{4}.{0,4}(?:JFIF|Exif)|RIFF.{4}WEBP)', re.DOTALL)
 IMAGE_PATH_RE = re.compile(r'(?i)\.(?:png|jpe?g|gif|webp|ico)$')
-DEFAULT_DENYLIST = Path('.claude') / 'pii-denylist.txt'
+# beside the tools, so a scan run from any directory (the review poster, the hook) reads the same file
+DEFAULT_DENYLIST = Path(__file__).resolve().parents[1] / 'pii-denylist.txt'
 
 
 class ScanError(Exception):
@@ -280,6 +281,14 @@ def _api_key_hit(line: str) -> bool:
     return False
 
 
+def _looks_binary(texts) -> bool:
+    """Image bytes as git --text shows them: many bytes that are not UTF-8 (U+FFFD) or are control
+    characters. UTF-16 text is NUL between printable characters, so it is not binary once NUL is dropped."""
+    text = ''.join(texts).replace('\x00', '')
+    odd = sum(1 for c in text if c == '\ufffd' or (c < ' ' and c not in '\t\r\n'))
+    return bool(text) and odd > len(text) // 10
+
+
 def _denylist_hit(line: str, denylist: list[str]) -> str | None:
     lowered = line.lower()
     for i, term in enumerate(denylist, start=1):
@@ -355,8 +364,7 @@ def scan_diff(diff: str, denylist: list[str] | None = None) -> list[Hit]:
         if IMAGE_PATH_RE.search(path):
             first_line, first_text = lines[0]
             # a new file shows its magic bytes; a changed one starts mid-file, so binary content has to do
-            changed_binary = first_line > 1 and any('\x00' in t for _, t in lines)
-            if IMAGE_TEXT_MAGIC.match(first_text) or changed_binary:
+            if IMAGE_TEXT_MAGIC.match(first_text) or (first_line > 1 and _looks_binary(t for _, t in lines)):
                 continue
         for n, text in lines:
             # UTF-16 text shows NUL between its characters; without them it reads as ASCII

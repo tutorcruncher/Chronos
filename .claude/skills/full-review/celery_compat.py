@@ -14,7 +14,8 @@ Compares, between the two revisions:
 - the rest of `class JobPayload`: its bases, `model_config`, validators and methods, which pydantic applies
   to the jobs already in Redis;
 - the queue and format settings (`task_routes`, `task_default_queue`, `task_queues`, `task_serializer`,
-  `accept_content`, `broker_transport_options`, `task_default_exchange_type`, `task_default_priority`) where
+  `accept_content`, `broker_transport_options`, `task_default_exchange_type`, `task_default_priority`,
+  `broker`, `broker_url`) where
   `chronos/` sets them as a keyword, an attribute (`conf.x = ...`, `conf.x |= ...`, `del conf.x[...]`), a
   subscript (`conf['x'] = ...`, `conf.task_routes['t'] = ...`), a dict key (`**{'queue': ...}` too),
   `setattr(conf, 'x', ...)` or a method call on it (`conf.task_routes.update(...)`); every `queue=`,
@@ -34,8 +35,9 @@ when git cannot read a revision. Standard library only.
 
 It checks old work reaching new code. New work reaching old code (a new task, or a new optional parameter
 an old worker does not know) is the deploy question the architect answers; this gate cannot see it. Nor can
-it see a Redis key built inline (`f'jobs:{x}'`) while the constants stay the same, a module-level setting
-read through `config_from_object`, or a `-Q` change in `Procfile` or `Makefile`: the architect checks those.
+it see a Redis key built inline (`f'jobs:{x}'`) while the constants stay the same, a value held in a name
+(`queue=SEND_QUEUE` with the constant changed), a module-level setting read through `config_from_object`,
+or a `-Q` change in `Procfile` or `Makefile`: the architect checks those.
 """
 
 from __future__ import annotations
@@ -167,6 +169,7 @@ def redis_keys(sources: dict[str, str]) -> dict[str, str]:
 QUEUE_SETTINGS = (
     'task_routes', 'task_default_queue', 'task_queues', 'task_serializer', 'accept_content', 'queue', 'exchange',
     'routing_key', 'priority', 'broker_transport_options', 'task_default_exchange_type', 'task_default_priority',
+    'broker', 'broker_url',
 )  # fmt: skip
 # an exchange or routing key can send a task to no queue at all (celery/app/amqp.py)
 NO_QUEUE_SETTINGS = ('exchange', 'routing_key', 'task_default_exchange_type')
@@ -222,7 +225,7 @@ def queue_settings(sources: dict[str, str]) -> dict[str, str]:
                     add(_setting_name(t), t)
             elif isinstance(node, ast.Dict):
                 for k, v in zip(node.keys, node.values):
-                    if isinstance(k, ast.Constant) and k.value != 'queue':  # a route's 'queue' sits in task_routes
+                    if isinstance(k, ast.Constant):  # a route's 'queue', or options passed as **OPTIONS
                         add(k.value, v)
             elif path == QUEUE_PATH and isinstance(node, ast.Call) and getattr(node.func, 'attr', None) == 'llen':
                 found.setdefault('llen', []).extend(ast.dump(a) for a in node.args)
@@ -285,10 +288,15 @@ def compare(old: dict[str, str], new: dict[str, str]) -> list[str]:
                 problems.append(f'{k} changed: a task may reach no queue at all, and is lost')
             elif k in PRIORITY_SETTINGS:
                 problems.append(f'{k} changed: tasks move to a priority list that llen(celery) does not count')
+            elif k in ('broker', 'broker_url'):
+                problems.append(
+                    f'{k} changed: queued tasks stay on the old broker, and llen(celery) through the cache client '
+                    'may read another Redis db'
+                )
             elif k == 'broker_transport_options':
                 problems.append(f'{k} changed: a key prefix moves the queues, a visibility_timeout changes restores')
             else:
-                what = {'llen': 'the queue queue.py measures', 'queue': 'a queue= keyword'}.get(k, k)
+                what = {'llen': 'the queue queue.py measures', 'queue': 'a queue= keyword or key'}.get(k, k)
                 problems.append(f'{what} changed: queued tasks sit on the old queue, which no worker may consume')
     return problems
 

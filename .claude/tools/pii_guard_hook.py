@@ -20,7 +20,8 @@ with D set earlier in the line). Then pii_scan.py scans what each git or gh comm
                      remote.<name>.mirror, remote.<name>.push and push.default=matching are read too)
                      that no remote-tracking ref already has, root commits included; a merge commit as
                      its combined diff, so only what the merge itself changed counts; and annotated tag
-                     messages the remote does not have, or that a tag made in the line carries. Author
+                     messages the remote does not have, or that a tag made in the line carries (with the commits at HEAD it
+                     points at). Author
                      and committer addresses are checked against the denylist only. A push that only
                      deletes sends nothing and is not scanned
   gh writes          the command text, every body, notes, input, attach, template or -F file, the files a
@@ -36,15 +37,16 @@ file-reading gh write that comes after a command which may change them (anything
 read-only commands, or a file write whose text is not in the command) is refused: run them as separate calls.
 A file whose text the command wrote is trusted only until such a command runs. A branch or tag the line
 makes counts as HEAD only when it does not exist yet; an annotated tag's message is scanned. After a `cd`
-that may not run (after `||`, inside `if` or a loop, or to a directory that does not exist without `&&`),
-the directory counts as unknown.
+that may not run (after `||`; inside `if`, a loop or `case` until its end; in `a && cd x` once the `&&`
+chain ends; or to a directory that does not exist without `&&`), the directory counts as unknown.
 
 Text the hook cannot see is refused instead of trusted: stdin that is not a heredoc, a here-string or a
 `< file` redirect; a text flag, file path, `cd` target or command name filled from a variable or command it
 cannot resolve; `xargs` or `find -exec` into a write; a shell reading its script from a pipe; a git or gh
 command handed as text to another program (`trap '...' EXIT`, `git rebase -x`) except to a search
-(`grep`, `sed`, `awk`); an interpreter program (python, node, ruby, perl, php, deno, bun, osascript: `-c`,
-`-e`, a heredoc or a here-string) that starts a process and names git or gh; a git
+(`grep`, `sed`, `awk '/git push/'`); an interpreter program (python, node, ruby, perl, php, deno, bun,
+osascript, awk: `-c`, `-e`, a heredoc, a here-string, or text piped into it) that starts a process and names
+git or gh; `man -P`; a pager, editor or ssh program variable (`GIT_PAGER=...`) that names git or gh; a git
 subcommand or alias chain it does not know (`git send-pack`); a command name that is a pattern (`gi[t]`);
 and GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE, GIT_CONFIG_*, `--config-env` or `git -c alias.*|remote.*|push.*`
 (and other keys that run a program, such as core.pager or core.editor) changing what git does. The
@@ -64,6 +66,8 @@ import re
 import sys
 
 MENTIONS_GIT_OR_GH = re.compile(r'\b(?:git|gh)\b')
+NAMES = ('git', 'gh', 'git-push', 'git-send-pack')  # what a glob in a command name may spell
+NAME_CHARS = set(''.join(NAMES))
 # $'\x67it' and $'\147it' spell git with escapes
 ANSI_C_ESCAPE = re.compile(r"\$'[^']*\\[0-7xuU]")
 
@@ -80,13 +84,15 @@ def mentions_git_or_gh(command: str) -> bool:
     if MENTIONS_GIT_OR_GH.search(plain) or ANSI_C_ESCAPE.search(command):
         return True
     globs = {t.rsplit('/', 1)[-1] for t in re.findall(r'[^\s;&|()<>`]+', plain) if re.search(r'[*?[]', t)}
+    # a glob with a plain letter that none of the names has cannot match them: `row[i]`
+    globs = {g for g in globs if set(re.sub(r'\[[^]]*\]|[*?]', '', g)) <= NAME_CHARS}
     if not globs:
         return False
     if any(len(g) > 64 for g in globs):
         return True  # fnmatch is slow on a long pattern; parsing the command is not
     import fnmatch
 
-    return any(fnmatch.fnmatchcase(name, g) for g in globs for name in ('git', 'gh', 'git-push', 'git-send-pack'))
+    return any(fnmatch.fnmatchcase(name, g) for g in globs for name in NAMES)
 
 
 def main() -> int:
@@ -122,8 +128,7 @@ def main() -> int:
         return 0
 
     try:
-        # the denylist next to this hook, not under the call's directory, which may be a subdirectory
-        denylist = pii_scan.load_denylist(Path(__file__).resolve().parents[1] / pii_scan.DEFAULT_DENYLIST.name)
+        denylist = pii_scan.load_denylist()  # .claude/pii-denylist.txt beside the tools, wherever the call runs
         hits, scanned = pii_guard.check(command, cwd, denylist)
     except pii_scan.ScanError as e:
         _deny(f'PII guard: the scan could not run, so the command is blocked ({e}). Fix that and retry.')

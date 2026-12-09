@@ -65,6 +65,8 @@ To set up the Chronos system in render follow these steps:
     * A Redis database
     * A web service
     * A worker service
+    * A dispatcher worker service (`use_round_robin` is on by default, and only this worker starts the
+      loop that moves queued webhooks to the worker)
 2. Setup web service:
     * Set to build from this repo and deploy from master branch
     * Set `make install` as the build command
@@ -76,14 +78,18 @@ To set up the Chronos system in render follow these steps:
     * Set to build from this repo and deploy from master branch
     * Set `make install` as the build command
     * Set `make run-worker` as the start command
-4. Setup a Postgres instance
-5. Setup a Redis instance
-6. Return to environment variables on web service and set the following:
+4. Setup dispatcher service:
+    * Set to build from this repo and deploy from master branch
+    * Set `make install` as the build command
+    * Set `make run-dispatcher` as the start command (one instance only)
+5. Setup a Postgres instance
+6. Setup a Redis instance
+7. Return to environment variables on web service and set the following:
     * HOST
     * PORT
     * logfire_token
     * tc2_shared_key
-7. Setup shared environment variables from internally created postgres and redis instance
+8. Setup shared environment variables from internally created postgres and redis instance
     * pg_dsn
     * redis_url
 

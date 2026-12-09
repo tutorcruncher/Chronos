@@ -68,10 +68,10 @@ say. With no PR, a gate that checks the body records the section the body will n
    keyword-only or positional-only parameter fails); `JobPayload` fields, their types and `Field(...)`,
    and the rest of the class; the Redis key constants in `chronos/tasks/queue.py` (a new one fails too);
    the queue and format settings (`task_routes`, `task_default_queue`, `task_queues`, `task_serializer`,
-   `accept_content`, `broker_transport_options`, `task_default_exchange_type`, `task_default_priority`)
-   set as a keyword, an attribute, `|=`, `del`, a subscript, a dict key, `setattr` or a method call;
+   `accept_content`, `broker_transport_options`, `task_default_exchange_type`, `task_default_priority`,
+   the broker URL) set as a keyword, an attribute, `|=`, `del`, a subscript, a dict key, `setattr` or a method call;
    every `queue=`, `exchange=`, `routing_key=` and `priority=` keyword; and the queue `queue.py`
-   measures. Not seen: a key built inline, a setting read through `config_from_object`, and `-Q` in
+   measures. Not seen: a key built inline, a value held in a name, a setting read through `config_from_object`, and `-Q` in
    `Procfile` or `Makefile`. The architect checks those. Each `FAIL` line is a BLOCKER unless the PR
    body's `Celery and queue compatibility` section explains how old and new code coexist.
 3. **Caller contract.** If the diff touches `chronos/views/` or `chronos/pydantic_schema/` in a way

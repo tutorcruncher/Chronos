@@ -291,6 +291,8 @@ def test_celery_compat_passes_compatible_changes():
         (WORKER + 'celery_app.conf.task_default_priority = 5\n', QUEUE, 'priority list'),
         (WORKER + "celery_app.conf.task_default_exchange_type = 'fanout'\n", QUEUE, 'reach no queue'),
         (WORKER.replace('countdown=60)', "countdown=60, exchange='x', routing_key='y')"), QUEUE, 'reach no queue'),
+        (WORKER + "OPTIONS = {'queue': 'webhooks'}\n", QUEUE, 'a queue= keyword or key'),
+        (WORKER + "celery_app.conf.broker_url = 'redis://localhost/1'\n", QUEUE, 'broker_url changed'),
     ],
 )
 def test_celery_compat_flags_breaking_changes(worker, queue, expected):
@@ -340,3 +342,9 @@ def test_upload_refuses_a_name_that_looks_like_customer_data(gh_stub):
     r = _upload(gh_stub, png)
     assert r.returncode == 1
     assert 'a file or directory name looks like customer data' in r.stderr
+
+
+def test_celery_compat_without_a_job_payload():
+    queue = QUEUE.split('class JobPayload')[0]
+    assert celery_compat.job_payload_rest({'chronos/tasks/queue.py': queue}) == []
+    assert celery_compat.job_payload_fields({'chronos/tasks/queue.py': queue}) == {}
