@@ -87,6 +87,8 @@ the data.
   started, and shows what is running and the log paths. A round-robin send made earlier waits in Redis until then.
 - `stack.sh stop <checkout> dispatcher` (or `worker`) pauses one process so a case can look at the queues;
   `stack.sh start <checkout>` resumes everything and keeps the data.
+- A full `stack.sh stop <checkout>` empties and releases the stack's Redis db, so its queues are gone. The database
+  stays. The stack only claims an empty Redis db, one it already owns, or one whose owning checkout no longer exists.
 - A migration case: `uv run alembic downgrade <rev>` with `env.sh` sourced, build the old state, log it under
   `## Mutations`, then `uv run alembic upgrade head` and check old rows and new code.
 

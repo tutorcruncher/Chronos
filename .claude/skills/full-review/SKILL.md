@@ -57,20 +57,25 @@ git fetch origin master --quiet
 Run all of them; each failure is a BLOCKER carried into the synthesis regardless of what the agents
 say. With no PR, a gate that checks the body records the section the body will need instead.
 
-1. **Schema change.** If the diff touches `chronos/sql_models.py`, it must add a file under
-   `migrations/versions/`, and `uv run alembic heads` must print exactly one head. The PR body needs
-   a `Migration` section saying why the migration is safe for the old worker and dispatcher code.
+1. **Schema change.** If the diff changes a table, column, index or constraint in
+   `chronos/sql_models.py`, it must add a file under `migrations/versions/`, and `uv run alembic heads`
+   must print exactly one head. An edit there that leaves the schema alone (an enum used only in
+   Python, a `__repr__`) does not trigger the gate. The PR body needs a `Migration` section saying why
+   the migration is safe for the old web and worker code on the new schema, and for the new worker
+   code on the old schema.
 2. **Celery and queued-job compatibility.** `python3 "$WT/.claude/skills/full-review/celery_compat.py"`
-   compares every task name and signature under `chronos/`, and the `JobPayload` fields, between
-   `origin/master` and HEAD. Each `FAIL` line is a BLOCKER unless the PR body's `Celery and queue
-   compatibility` section explains how old and new code coexist.
+   compares task names and signatures, `JobPayload` fields, the three Redis key constants in
+   `chronos/tasks/queue.py` and the Celery `task_routes`, between the merge base with `origin/master`
+   and HEAD. Each `FAIL` line is a BLOCKER unless the PR body's `Celery and queue compatibility`
+   section explains how old and new code coexist.
 3. **Caller contract.** If the diff touches `chronos/views/` or `chronos/pydantic_schema/` in a way
-   a caller can observe (route, model field, status code, auth), the body needs a `Caller contract`
-   section with the TC2 (and Bobbin) impact.
+   a caller can observe (route, model field, status code, auth), or changes `_notify_endpoint_disabled`
+   (the auto-disable callback to TC2 or Bobbin), the body needs a `Caller contract` section with the
+   TC2 (and Bobbin) impact.
 4. **Outbound webhook.** If the diff changes `webhook_request`, `_build_signed_request`,
    `WEBHOOK_USER_AGENTS`, `_split_payloads`, `SUCCESS_STATUS_CODES`, `_is_retryable`,
-   `_check_and_disable_endpoint_if_needed`, `_notify_endpoint_disabled` or a `webhook_*` setting, the
-   body needs an `Outbound webhooks` section saying what customer endpoints will see.
+   `_check_and_disable_endpoint_if_needed` or a `webhook_*` setting, the body needs an
+   `Outbound webhooks` section saying what customer endpoints will see.
 5. **New setting.** A field added to `Settings` in `chronos/settings.py` needs a `New settings` row
    in the body: env var, default, and which of web, worker and dispatcher needs it.
 6. **PII scan.** `python3 "$WT/.claude/tools/pii_scan.py" --range origin/master...HEAD` (plus `--text`
@@ -136,7 +141,10 @@ python3 "$WT/.claude/tools/post_pr_review.py" "$PR" \
 
 A code finding printed as `SUMMARY` lost its anchor: open the diff, find the changed line it is
 about, fix `line`, dry-run again. Then post with `--event REQUEST_CHANGES` if any blocker stands,
-else `--event COMMENT`. Never `APPROVE`: a bot does not formally approve a PR. The tool refuses to
+else `--event COMMENT`. GitHub refuses `REQUEST_CHANGES` on a PR the poster's account opened (HTTP
+422, "Can not request changes on your own pull request"). The tool then posts the same review as
+`COMMENT` on its own, so the blockers still appear. Never `APPROVE`: a bot does not formally approve
+a PR. The tool refuses to
 post on a PII hit; fix the text, do not work around it. Skip posting on a `--scope` run.
 
 ## Step 6: Stamp

@@ -29,7 +29,7 @@ import os
 import re
 import subprocess
 import sys
-from datetime import date
+from datetime import datetime, timezone
 
 REPO = os.environ.get('PR_REVIEW_REPO', 'tutorcruncher/chronos')
 VERDICTS = ('APPROVED', 'CHANGES_REQUESTED', 'DISCUSSION_NEEDED')
@@ -66,7 +66,7 @@ def pr_head(pr: str) -> str:
 def stamp(pr: str, sha: str, verdict: str) -> int:
     if not SHA_RE.match(sha):
         sys.exit(f'sha must be a hex object name, got {sha!r}')
-    today = date.today().isoformat()
+    today = datetime.now(timezone.utc).date().isoformat()  # noqa: UP017 - runs under python3 3.9
     block = (
         f'<!-- reviewed-up-to: {sha} | verdict: {verdict} | {today} -->\n'
         f'> Reviewed up to `{sha[:9]}`: **{verdict}**, {today} (`/full-review`). Re-run after non-trivial changes.\n\n'

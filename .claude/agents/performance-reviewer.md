@@ -59,7 +59,10 @@ number and body when there is one, and `{TS}`. Run the diff yourself; never reus
   limit nor a shared client. `_notify_endpoint_disabled` uses a sync `httpx.post` with a 10 s
   timeout.
 - A new outbound call with no timeout, or a loop of sequential awaits where the existing code uses
-  `asyncio.gather`, is a finding. A timeout above the Celery task time limit is a BLOCKER.
+  `asyncio.gather`, is a finding. A timeout above the Celery task time limit is a BLOCKER. The
+  limits are `task_soft_time_limit=300` s and `task_time_limit=600` s (`celery_app.conf` in
+  `chronos/worker.py`). The dispatcher runs with none (`--soft-time-limit=0 --time-limit=0` in
+  `Procfile`).
 
 ### Sessions held across HTTP calls
 - `task_send_webhooks` holds its `Session(engine)` open through the whole fan-out
@@ -75,14 +78,18 @@ number and body when there is one, and `{TS}`. Run the diff yourself; never reus
   it.
 - Producers that bypass the dispatcher (Bobbin, retries, `use_round_robin=False`) are only caught
   by `celery_queue_alert_length`. A new bypassing producer needs to say how it is bounded.
+- Retries use `apply_async(countdown=...)`. With the Redis broker a running worker takes a countdown
+  task at once and holds it unacked until its ETA. So waiting retries never appear in `LLEN celery`,
+  and neither backpressure nor `celery_queue_alert_length` sees them.
 - `acks_late=False` and `trail=False` on `job_dispatcher` are load-bearing: the task never ends, so
   redelivery or result tracking would duplicate the loop or grow memory.
 
 ### Redis
 - `JobQueue` keys have no TTL by design: the dispatcher drains them and acks each job. Any other
   new key needs `ex=` (see `DELETE_JOBS_KEY`). A key with no TTL on a per-webhook path: BLOCKER.
-- Payload size: each `JobPayload` stores the full webhook payload. A change that stores more per job
-  needs a size estimate.
+- Payload size: `dispatch_branch_task` splits a payload with N events into N `JobPayload` entries,
+  one event each (`_split_payloads`). A payload with no `events` key stays one entry. Each entry
+  stores its payload as a JSON string. A change that stores more per job needs a size estimate.
 
 ### Standalone mode
 When run outside `/full-review` to investigate a slow route or task, find the Logfire project with

@@ -50,14 +50,19 @@ Work through every one that the diff touches. Each cites the changed `path:line`
   `uv run alembic revision --autogenerate` and then read by hand (autogenerate misses renames and
   server defaults). `uv run alembic heads` must show exactly one head. Missing revision or two
   heads: BLOCKER. `tests/test_migrations.py` fails on drift; check it was not weakened.
-- The migration runs before the new web code starts, but the old worker and dispatcher keep
-  running against the new schema until their own deploy finishes, and the new worker may start
-  before the migration ends. The migration must be safe for both. A rename or a dropped column is
-  not: look for an expand/contract plan (add, backfill, switch, drop in a later release). A
-  destructive change with no ordering in the PR body: BLOCKER.
+- The migration must be safe for the old web and worker code on the new schema, and for the new
+  worker code on the old schema. Only web runs `make migrate`, as its pre-deploy command. The old
+  web instance serves on the new schema until the new one is live. The old worker keeps running
+  until its own deploy finishes, and the new worker may start before the migration ends. The
+  dispatcher never opens a database session (`chronos/tasks/dispatcher.py`, `chronos/tasks/queue.py`
+  and the loop in `job_dispatcher_task` use Redis only). A rename or a dropped column is not safe:
+  look for an expand/contract plan (add, backfill, switch, drop in a later release). A destructive
+  change with no ordering in the PR body: BLOCKER.
 - A new index on `webhooklog` (the largest table) must be built with `postgresql_concurrently=True`
   inside `op.get_context().autocommit_block()`; a plain build locks the table for the whole build.
-- A new `NOT NULL` column on an existing table needs a server default or a backfill first.
+- A new `NOT NULL` column on an existing table needs a server default, and the default stays until
+  the next release. A backfill alone is not enough: the old worker inserts a `WebhookLog` row for
+  every attempt, and the old web code inserts `WebhookEndpoint` rows, without the new column.
 
 ### 2. Celery and queued-job compatibility
 Tasks queued by the old code reach the new worker, and `JobPayload` entries already in the
@@ -72,6 +77,14 @@ per-branch Redis lists (`chronos/tasks/queue.py`) reach the new dispatcher.
   stay readable by the new dispatcher. `dispatch_cycle` acks and drops a job whose task name is
   unknown or whose payload no longer validates: that is a lost webhook, so a change that causes it
   is a BLOCKER.
+- The forward direction matters too. During a deploy the old dispatcher and worker still run. The
+  old dispatcher acks and drops a job that names a task it does not know (`dispatch_cycle`, the
+  unknown-task branch). An old worker fails a call with a keyword argument it does not know. So a
+  release may add a task or an optional parameter, but no producer sends it until the next release,
+  unless the PR body shows that no old worker or dispatcher can receive it. Missing: BLOCKER.
+- The Redis key names (`BRANCH_KEY_TEMPLATE`, `ACTIVE_BRANCHES_KEY`, `CURSOR_KEY` in
+  `chronos/tasks/queue.py`), `task_routes` and the queue names (`celery`, `dispatcher` in
+  `chronos/worker.py`) must not change. A change strands the jobs already queued under the old names.
 - Task arguments are JSON (`task_serializer='json'`): no datetimes, models or bytes.
 - The PR body must say how old and new code coexist for any of these changes.
 
@@ -84,6 +97,9 @@ TC2 calls the routes in `chronos/views/tutorcruncher.py`; Bobbin calls `/bobbin/
 - A stricter request model rejects payloads callers send today. Any change needs an impact statement
   for TC2 (and Bobbin where it applies) in the PR body. Missing statement: BLOCKER when the change
   is observable to a caller, SUGGESTED otherwise.
+- The auto-disable callback is part of this contract. `_notify_endpoint_disabled` posts to
+  `tc2_endpoint_disabled_url` or `bobbin_endpoint_disabled_url`, not to customers. A change to its
+  payload, auth or trigger needs the same impact statement.
 - You cannot see the callers' code. Do not guess what they send; if it matters, raise
   DISCUSSION_NEEDED and say what the author must confirm.
 
@@ -94,8 +110,7 @@ Customer endpoints see these, so any change is a change for customers' integrati
   `webhook-signature` header
 - the headers and `User-Agent` (`WEBHOOK_USER_AGENTS`, `_user_agent_for`)
 - `SUCCESS_STATUS_CODES`, the retry rules (`_is_retryable`, backoff settings)
-- auto-disable (`_check_and_disable_endpoint_if_needed`) and the notify payload
-  (`_notify_endpoint_disabled`)
+- when auto-disable turns an endpoint off (`_check_and_disable_endpoint_if_needed`)
 
 Any change needs an "Outbound webhooks" statement in the PR body. Missing: BLOCKER.
 
@@ -115,9 +130,17 @@ Any change needs an "Outbound webhooks" statement in the PR body. Missing: BLOCK
 - Missing branches fall into `GLOBAL_BRANCH_ID` (0), one shared bucket.
 - Bobbin sends bypass the dispatcher. Routing them through `JobQueue` would make
   `jobs:branch:{id}` collide between a TC2 branch and a Bobbin org with the same id: the key needs
-  the provider.
-- The dispatcher starts about 60 s after its worker is ready (`chronos/tasks/worker_startup.py`), so
-  every deploy pauses dispatch for that long.
+  the provider. Adding the provider renames the key, so it also needs a migration of the jobs
+  already queued under the old keys (see check 2).
+- The new dispatcher loop starts 60 s after its worker is ready
+  (`job_dispatcher_task.apply_async(countdown=60)` in `chronos/tasks/worker_startup.py`). The old
+  dispatcher instance may still run during that time, so the old and new loops may overlap.
+  `dispatch_cycle` peeks a branch's head job (`job_queue.peek`), sends it (`task.apply_async`), then
+  acks it (`job_queue.ack`), with no lock. The ack pops whatever job is at the head (`LPOP` in
+  `JobQueue._ACK_SCRIPT`). So two loops can send the same job twice, and the second ack can then
+  drop the next job unsent. A change to the start countdown, to the dispatcher's concurrency
+  (`-c 1` in `Procfile`) or to the peek, send, ack order needs a statement in the PR body on how
+  overlapping loops behave.
 
 ### Scope
 - Changes unrelated to the PR's stated purpose: SUGGESTED, name them so the author can split.
@@ -139,7 +162,7 @@ Every finding has a tier and a location:
 Verdict: APPROVED | CHANGES_REQUESTED | DISCUSSION_NEEDED
 
 ## Deploy checklist
-1. Schema change: <no | yes, revision <id>, safe for old code | MISSING / UNSAFE: ...>
+1. Schema change: <no | yes, revision <id>, safe in both directions | MISSING / UNSAFE: ...>
 2. Celery or queued-job compatibility: <no task change | compatible | BREAKS: ...>
 3. Caller contract change: <no | stated in body | UNSTATED change>
 4. Outbound webhook change: <no | stated in body | UNSTATED change>

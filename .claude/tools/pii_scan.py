@@ -42,6 +42,7 @@ import ipaddress
 import re
 import subprocess
 import sys
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -136,7 +137,13 @@ BARE_TOKEN_RE = re.compile(r'(?<![\w-])[A-Za-z0-9_-]{32,}(?![\w-])')
 KEY_VALUE_RE = re.compile(r'[A-Za-z0-9_+/=-]{16,}')
 HEX_RE = re.compile(r'[0-9a-fA-F]+')
 DIFF_FILE_RE = re.compile(r'^\+\+\+ (?:b/)?(.*)$')
-HUNK_RE = re.compile(r'^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@')
+# `@@ -1,2 +1,3 @@` for a plain diff, `@@@ -1,2 -1,2 +1,3 @@@` for a merge commit's combined diff (one range per parent)
+HUNK_RE = re.compile(r'^(@@+) ((?:-\d+(?:,\d+)? )+)\+(\d+)(?:,(\d+))? @@+')
+ANSI_RE = re.compile(r'\x1b\[[0-9;]*[A-Za-z]')  # colour codes in a diff piped in from `git diff --color`
+# Every git call that feeds the scanner: no colour codes, no external diff or textconv driver, no
+# diff.relative, and fixed a/ b/ prefixes, whatever the user's git config says.
+GIT_PLAIN = ['git', '-c', 'color.ui=never', '-c', 'core.quotePath=false']
+DIFF_PLAIN = ['--no-color', '--no-ext-diff', '--no-textconv', '--no-relative', '--src-prefix=a/', '--dst-prefix=b/']
 DEFAULT_DENYLIST = Path('.claude') / 'pii-denylist.txt'
 
 
@@ -293,28 +300,54 @@ def scan_text(text: str, path: str = '<stdin>', denylist: list[str] | None = Non
     return hits
 
 
-def scan_diff(diff: str, denylist: list[str] | None = None) -> list[Hit]:
-    """Scan only the added (`+`) lines of a unified diff, reporting new-file line numbers."""
-    hits, path, new_no = [], '<diff>', 0
-    for raw in diff.splitlines():
-        if m := DIFF_FILE_RE.match(raw):
+def diff_lines(diff: str) -> Iterator[tuple[str, int, str, str]]:
+    """Each content line of a unified or combined diff as (path, new-file line, kind, text).
+
+    kind is '+' for a line the diff adds (in a combined diff: added relative to any parent), ' ' for
+    context. Removed lines are skipped. A hunk's line counts say where it ends, so an added line whose
+    text starts with `++ ` or `@@` is content, never a file or hunk header.
+    """
+    path, new_no, old_left, new_left, width = '<diff>', 0, [0], 0, 1
+    for raw in ANSI_RE.sub('', diff).splitlines():
+        if new_left > 0 or any(old_left):
+            prefix, text = raw[:width], raw[width:]
+            if prefix.startswith('\\'):  # "\ No newline at end of file"
+                continue
+            for i, c in enumerate(prefix.ljust(width)):
+                if c in ' -' and old_left[i]:
+                    old_left[i] -= 1
+            if '-' in prefix:
+                continue
+            new_left -= 1
+            yield path, new_no, '+' if '+' in prefix else ' ', text
+            new_no += 1
+        elif m := DIFF_FILE_RE.match(raw):
             path = m.group(1)
         elif m := HUNK_RE.match(raw):
-            new_no = int(m.group(1))
-        elif raw.startswith('+'):
-            hits.extend(Hit(path, new_no, rule, detail) for rule, detail in scan_line(raw[1:], denylist))
-            new_no += 1
-        elif raw.startswith(' '):
-            new_no += 1
-        # a removed line consumes no new-file line number
+            width = len(m.group(1)) - 1
+            old_left = [int(r.split(',')[1]) if ',' in r else 1 for r in m.group(2).split()]
+            new_no, new_left = int(m.group(3)), int(m.group(4)) if m.group(4) is not None else 1
+
+
+def scan_diff(diff: str, denylist: list[str] | None = None) -> list[Hit]:
+    """Scan only the added lines of a diff, reporting new-file line numbers."""
+    hits = []
+    for path, n, kind, text in diff_lines(diff):
+        if kind == '+':
+            hits.extend(Hit(path, n, rule, detail) for rule, detail in scan_line(text, denylist))
     return hits
 
 
-def git_diff(args: list[str], cwd: Path | None = None) -> str:
-    r = subprocess.run(['git', 'diff', *args], capture_output=True, text=True, check=False, cwd=cwd)
+def git(args: list[str], cwd: Path | None = None) -> str:
+    """Run git with the scanner's fixed config; a failure is a ScanError, never an empty result."""
+    r = subprocess.run([*GIT_PLAIN, *args], capture_output=True, text=True, check=False, cwd=cwd)
     if r.returncode != 0:
-        raise ScanError(f'git diff {" ".join(args)} failed: {r.stderr.strip()}')
+        raise ScanError(f'git {" ".join(args)} failed: {r.stderr.strip() or r.stdout.strip()}')
     return r.stdout
+
+
+def git_diff(args: list[str], cwd: Path | None = None) -> str:
+    return git(['diff', *DIFF_PLAIN, *args], cwd)
 
 
 def format_hits(hits: list[Hit]) -> str:

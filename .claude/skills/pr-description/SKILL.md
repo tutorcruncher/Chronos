@@ -39,10 +39,10 @@ Read the changed files for anything the diff alone does not show. Check specific
 - `chronos/worker.py`, `chronos/tasks/`: task names and signatures, `JobPayload` fields, dispatcher
   behaviour. `python3 .claude/skills/full-review/celery_compat.py` lists incompatible changes.
 - `chronos/views/`, `chronos/pydantic_schema/`: routes TC2 and Bobbin call, status codes, response
-  keys, validation, auth.
+  keys, validation, auth. `_notify_endpoint_disabled`: the auto-disable callback that TC2 or Bobbin
+  receives, so it belongs in Caller contract.
 - `webhook_request`, `_build_signed_request`, `WEBHOOK_USER_AGENTS`, `_split_payloads`,
-  `_is_retryable`, `_check_and_disable_endpoint_if_needed`, `_notify_endpoint_disabled`: what
-  customer endpoints receive.
+  `_is_retryable`, `_check_and_disable_endpoint_if_needed`: what customer endpoints receive.
 - `chronos/settings.py`: a new or changed field needs its env var set where it is read.
 
 ## Format
@@ -65,21 +65,24 @@ periods", not "Webhooks were being delayed".]
 
 ## Migration
 
-[Mandatory when the schema changed. The revision id, what it does, and why it is safe while the old
-worker and dispatcher still run (web runs `make migrate` before its own deploy; the worker and
-dispatcher deploy separately). For a destructive step, the release it waits for.]
+[Mandatory when the schema changed. The revision id, what it does, and why it is safe for the old
+web and worker code on the new schema, and for the new worker code on the old schema. Only web runs
+`make migrate`, as its pre-deploy command. The worker deploys separately. For a destructive step,
+the release it waits for.]
 
 ## Celery and queue compatibility
 
-[New, renamed or removed tasks; new parameters and their defaults; `JobPayload` changes. How tasks
-and Redis jobs queued by the old code run on the new code, including retries queued with a
-countdown.]
+[New, renamed or removed tasks; new parameters and their defaults; `JobPayload` changes; Redis key,
+`task_routes` or queue name changes. How tasks and Redis jobs queued by the old code run on the new
+code, including retries queued with a countdown. The forward direction too: the old dispatcher and
+worker still run during the deploy. A new task or a new keyword argument is not sent by any producer
+until the next release, unless this section shows that no old worker or dispatcher can receive it.]
 
 ## Caller contract
 
-[Each route whose status codes, response keys, validation or auth changed, and what TC2 or Bobbin
-sees: a table of route, before, after. Whether the caller needs a change and which side must deploy
-first.]
+[Each route whose status codes, response keys, validation or auth changed, and any change to the
+auto-disable callback (`_notify_endpoint_disabled`), and what TC2 or Bobbin sees: a table of route
+or callback, before, after. Whether the caller needs a change and which side must deploy first.]
 
 ## Outbound webhooks
 

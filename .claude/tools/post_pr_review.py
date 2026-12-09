@@ -11,11 +11,13 @@ the rest are folded into the summary under a heading that says why. If the inlin
 a body-only review is posted so the review always lands. `--dry-run` prints INLINE / SUMMARY per
 finding and posts nothing; run it first and re-anchor anything that fell to SUMMARY.
 
-Every comment leads with `CLAUDE SAYS:` (the convention for Claude-authored GitHub text). The
-summary and every inline body are run through pii_scan.py before anything is sent; a hit aborts
-the post, because a review comment on a public repository is as public as the code.
+Every comment leads with `CLAUDE SAYS:` (the convention for Claude-authored GitHub text). The exact
+review body (summary plus every folded finding) and every inline body are run through pii_scan.py
+right before each request, and in --dry-run; a hit aborts the post, because a review comment on a
+public repository is as public as the code. The hook cannot see this text: `gh` runs inside this script.
 
-`APPROVE` is deliberately not offered: a bot does not formally approve a PR. Targets
+`APPROVE` is deliberately not offered: a bot does not formally approve a PR. GitHub refuses
+REQUEST_CHANGES on the author's own PR (422); the review is then posted as COMMENT. Targets
 tutorcruncher/chronos; override with PR_REVIEW_REPO=<owner/repo>. REST API only.
 """
 
@@ -31,11 +33,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import pii_scan  # noqa: E402
+import pii_scan
 
 REPO = os.environ.get('PR_REVIEW_REPO', 'tutorcruncher/chronos')
 CLAUDE_SAYS = '**CLAUDE SAYS:**'
-HUNK = re.compile(r'^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@')
 LABEL_RE = re.compile(r'^\*\*\[[A-Z]+\]\*\*\s*')
 
 
@@ -48,17 +49,7 @@ def commentable_lines(pr: str) -> set[tuple[str, int]]:
     r = gh(['pr', 'diff', str(pr), '--repo', REPO])
     if r.returncode != 0:
         sys.exit(f'post_pr_review: `gh pr diff {pr}` failed: {r.stderr.strip()}')
-    lines, path, new_no = set(), None, 0
-    for raw in r.stdout.splitlines():
-        if raw.startswith('+++ b/'):
-            path = raw[6:]
-        elif m := HUNK.match(raw):
-            new_no = int(m.group(1))
-        elif path and ((raw.startswith('+') and not raw.startswith('+++')) or raw.startswith(' ')):
-            lines.add((path, new_no))
-            new_no += 1
-        # a removed line consumes no new-file line number
-    return lines
+    return {(path, n) for path, n, _, _ in pii_scan.diff_lines(r.stdout)}
 
 
 def _label(f: dict) -> str:
@@ -88,6 +79,31 @@ def _is_pending_review_conflict(r: subprocess.CompletedProcess) -> bool:
     return r.returncode != 0 and 'one pending review per pull request' in (r.stdout or '') + (r.stderr or '')
 
 
+def _is_own_pr_refusal(r: subprocess.CompletedProcess) -> bool:
+    return r.returncode != 0 and 'on your own pull request' in (r.stdout or '') + (r.stderr or '')
+
+
+def _review_body(summary: str, elsewhere: list[str], unchanged_line: list[str], no_line: list[str]) -> str:
+    body = f'{CLAUDE_SAYS}\n\n{summary}'
+    if elsewhere:
+        body += (
+            '\n\n### Pre-existing, in files this PR does not touch\n'
+            '<sub>Not introduced here and not blocking it. Recorded so they are not lost.</sub>\n\n'
+            + '\n'.join(elsewhere)
+        )
+    if unchanged_line:
+        body += (
+            '\n\n### In changed files, on lines this PR does not change\n'
+            '<sub>GitHub only accepts an inline comment on a line in the diff.</sub>\n\n' + '\n'.join(unchanged_line)
+        )
+    if no_line:
+        body += (
+            '\n\n### Not about one line\n<sub>Missing tests, or a point about the change as a whole.</sub>\n\n'
+            + '\n'.join(no_line)
+        )
+    return body
+
+
 def _drop_pending_reviews(pr: str) -> None:
     """A previous run that died mid-post leaves a PENDING review; GitHub allows one per user per PR."""
     listed = gh(['api', f'repos/{REPO}/pulls/{pr}/reviews?per_page=100', '--paginate'])
@@ -101,9 +117,9 @@ def _drop_pending_reviews(pr: str) -> None:
             print(f'post_pr_review: cleared stale pending review {review["id"]}', file=sys.stderr)
 
 
-def _pii_gate(summary: str, inline: list[dict]) -> None:
+def _pii_gate(body: str, inline: list[dict]) -> None:
     denylist = pii_scan.load_denylist()
-    hits = pii_scan.scan_text(summary, 'summary', denylist)
+    hits = pii_scan.scan_text(body, 'review body', denylist)
     for c in inline:
         hits += pii_scan.scan_text(c['body'], f'inline {c["path"]}:{c["line"]}', denylist)
     if hits:
@@ -144,7 +160,9 @@ def main() -> None:
         else:
             unchanged_line.append(entry)
 
+    body = _review_body(summary, elsewhere, unchanged_line, no_line)
     if args.dry_run:
+        _pii_gate(body, inline)  # before anything is printed: the lines below echo finding text
         for c in inline:
             print(f'INLINE   {c["path"]}:{c["line"]}')
         for group, name in (
@@ -157,37 +175,19 @@ def main() -> None:
         print(
             f'dry run: {len(inline)} inline, {len(elsewhere) + len(unchanged_line) + len(no_line)} in summary. Nothing posted.'
         )
-        _pii_gate(summary, inline)
         print('pii scan: clean')
         return
-
-    _pii_gate(summary, inline)
-
-    body = f'{CLAUDE_SAYS}\n\n{summary}'
-    if elsewhere:
-        body += (
-            '\n\n### Pre-existing, in files this PR does not touch\n'
-            '<sub>Not introduced here and not blocking it. Recorded so they are not lost.</sub>\n\n'
-            + '\n'.join(elsewhere)
-        )
-    if unchanged_line:
-        body += (
-            '\n\n### In changed files, on lines this PR does not change\n'
-            '<sub>GitHub only accepts an inline comment on a line in the diff.</sub>\n\n' + '\n'.join(unchanged_line)
-        )
-    if no_line:
-        body += (
-            '\n\n### Not about one line\n<sub>Missing tests, or a point about the change as a whole.</sub>\n\n'
-            + '\n'.join(no_line)
-        )
 
     head_r = gh(['pr', 'view', str(args.pr), '--repo', REPO, '--json', 'headRefOid', '--jq', '.headRefOid'])
     if head_r.returncode != 0:
         sys.exit(f'post_pr_review: `gh pr view {args.pr}` failed: {head_r.stderr.strip()}')
     head = head_r.stdout.strip()
 
+    event = args.event
+
     def post(comments: list) -> subprocess.CompletedProcess:
-        payload: dict = {'commit_id': head, 'event': args.event, 'body': body}
+        _pii_gate(body, comments)  # exactly what is about to be sent
+        payload: dict = {'commit_id': head, 'event': event, 'body': body}
         if comments:
             payload['comments'] = comments
         return gh(
@@ -196,6 +196,10 @@ def main() -> None:
         )
 
     r = post(inline)
+    if _is_own_pr_refusal(r) and event == 'REQUEST_CHANGES':
+        print('post_pr_review: GitHub refuses REQUEST_CHANGES on your own PR; posting as COMMENT', file=sys.stderr)
+        event = 'COMMENT'
+        r = post(inline)
     if _is_pending_review_conflict(r):
         _drop_pending_reviews(args.pr)
         r = post(inline)
@@ -210,7 +214,7 @@ def main() -> None:
     url = json.loads(r.stdout).get('html_url', '') if r.stdout.strip().startswith('{') else ''
     n_body = len(elsewhere) + len(unchanged_line) + len(no_line)
     print(
-        f'posted {args.event} review to PR #{args.pr}: {len(inline)} inline, {n_body} in summary '
+        f'posted {event} review to PR #{args.pr}: {len(inline)} inline, {n_body} in summary '
         f'({len(elsewhere)} pre-existing, {len(unchanged_line)} unchanged-line, {len(no_line)} no-line). {url}'
     )
 

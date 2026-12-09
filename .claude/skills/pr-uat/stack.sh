@@ -7,7 +7,8 @@
 #                                           and Redis db
 #   stack.sh stop <checkout> [web|worker|dispatcher|receiver]
 #                                           stop everything, or one process (e.g. pause the dispatcher to look
-#                                           at the branch queues); `start` without --fresh resumes, keeping data
+#                                           at the branch queues); `start` without --fresh resumes, keeping data.
+#                                           A full stop also empties and releases the stack's Redis db.
 #   stack.sh status <checkout>
 #
 # The stack never reaches anything real, whatever .env holds:
@@ -19,8 +20,10 @@
 #   - A database or Redis on a remote host is refused before anything writes.
 #
 # Database and Redis: the stack always gets its own database (chronos_uat_<n>, built with `alembic upgrade
-# head`) and its own Redis db (1-15, never the configured one, claimed with a `uat:stack-owner` key so two
-# stacks never share one), on the local server that pg_dsn and redis_url name. --fresh only ever touches those.
+# head`) and its own Redis db (1-15, never the configured one), on the local server that pg_dsn and redis_url
+# name. A `uat:stack-owner` key holding the checkout path claims the db. Only an empty db, a db this checkout
+# already owns, or one whose owning checkout no longer exists is claimed, so a stack never shares, flushes or
+# reads another stack's or another local app's db. --fresh only ever touches the stack's own database and db.
 #
 # Any other setting a case needs goes on the environment of `start`, e.g.
 #   WEBHOOK_RETRY_BACKOFF_BASE_SECONDS=0.1 stack.sh start <checkout>
@@ -95,10 +98,28 @@ free_port() {
   return 1
 }
 
+release_redis() {  # empty the db this checkout owns and drop the claim, so another stack can take it
+  UAT_OWNER="$CHECKOUT" uv run --no-sync python -c "
+import os
+from urllib.parse import urlsplit, urlunsplit
+from redis import Redis
+from chronos.settings import Settings
+rd = urlsplit(Settings().redis_url)
+if rd.hostname in {'localhost', '127.0.0.1', '::1'}:
+    for candidate in range(1, 16):
+        r = Redis.from_url(urlunsplit(rd._replace(path=f'/{candidate}')))
+        if r.get('uat:stack-owner') == os.environ['UAT_OWNER'].encode():
+            r.flushdb()
+            print(f'released Redis db {candidate}')
+"
+}
+
 case "$ACTION" in
   stop)
     if [ -n "$OPTION" ] && ! [[ " $PROCESSES " == *" $OPTION "* ]]; then echo "unknown process: $OPTION" >&2; exit 2; fi
-    stop "$OPTION"; echo "stopped ${OPTION:-all}"; exit 0 ;;
+    stop "$OPTION"
+    [ -z "$OPTION" ] && release_redis
+    echo "stopped ${OPTION:-all}"; exit 0 ;;
   status) status; exit 0 ;;
   start) ;;
   *) echo "unknown action: $ACTION" >&2; exit 2 ;;
@@ -110,10 +131,11 @@ stop
 # Before anything writes: refuse a remote database or Redis, then derive the stack's own database and Redis db
 # on the same local servers. Prints: <admin dsn> <own dsn> <own db name> <own redis url>
 uv sync --frozen --quiet
-read -r PG_ADMIN PG_OWN OWN_DB REDIS_OWN < <(UAT_N="$n" UAT_STACK_DIR="$STACK_DIR" uv run --no-sync python -c "
+read -r PG_ADMIN PG_OWN OWN_DB REDIS_OWN < <(UAT_N="$n" UAT_OWNER="$CHECKOUT" uv run --no-sync python -c "
 import os, sys
 from urllib.parse import urlsplit, urlunsplit
 from redis import Redis
+from redis.exceptions import WatchError
 from chronos.settings import Settings
 s = Settings()
 local = {'localhost', '127.0.0.1', '::1'}
@@ -125,20 +147,39 @@ pg = urlsplit(s.pg_dsn)
 db = f'chronos_uat_{n}'
 rd = urlsplit(s.redis_url)
 configured = int(rd.path.strip('/') or 0)
-# Claim a db (1-15, never the configured one) that no other stack owns, starting from this checkout's own slot,
-# so two stacks never run each other's jobs and --fresh never flushes another stack's db.
-owner = os.environ['UAT_STACK_DIR']
+# Claim a db (1-15, never the configured one), starting from this checkout's own slot: one this checkout already
+# owns, an empty one, or one whose owning checkout is gone (its leftover jobs are flushed). Never a db holding
+# another stack's or another local app's keys, so the worker never consumes their celery list and --fresh never
+# flushes them.
+owner = os.environ['UAT_OWNER']
 redis_db = None
 for i in range(15):
     candidate = (n + i) % 15 + 1
     if candidate == configured:
         continue
     r = Redis.from_url(urlunsplit(rd._replace(path=f'/{candidate}')))
-    if r.set('uat:stack-owner', owner, nx=True) or r.get('uat:stack-owner') == owner.encode():
+    current = r.get('uat:stack-owner')
+    if current == owner.encode():
         redis_db = candidate
+    elif current is None:
+        if r.dbsize() == 0 and r.set('uat:stack-owner', owner, nx=True):
+            redis_db = candidate
+    elif not os.path.isdir(current.decode()):
+        with r.pipeline() as pipe:
+            try:
+                pipe.watch('uat:stack-owner')
+                if pipe.get('uat:stack-owner') == current:
+                    pipe.multi()
+                    pipe.flushdb()
+                    pipe.set('uat:stack-owner', owner)
+                    pipe.execute()
+                    redis_db = candidate
+            except WatchError:
+                pass
+    if redis_db is not None:
         break
 if redis_db is None:
-    sys.exit('refusing to start: every Redis db 1-15 is owned by another /pr-uat stack; stop one first')
+    sys.exit('refusing to start: no free Redis db in 1-15 (each holds another stack or app); stop a stack first')
 print(urlunsplit(pg._replace(path='/postgres')), urlunsplit(pg._replace(path='/' + db)), db,
       urlunsplit(rd._replace(path=f'/{redis_db}')))
 ")
@@ -166,7 +207,7 @@ export PGGSSENCMODE=disable
 if [ -n "$OPTION" ]; then
   PGOPTIONS=--client-min-messages=warning psql "$PG_ADMIN" -qc "DROP DATABASE IF EXISTS $OWN_DB WITH (FORCE)"
   redis-cli -u "$REDIS_OWN" FLUSHDB >/dev/null
-  redis-cli -u "$REDIS_OWN" SET uat:stack-owner "$STACK_DIR" >/dev/null
+  redis-cli -u "$REDIS_OWN" SET uat:stack-owner "$CHECKOUT" >/dev/null
   rm -f "$STACK_DIR/receiver-requests.jsonl" "$STACK_DIR/"{web,worker,dispatcher,receiver}.log
 fi
 psql "$PG_ADMIN" -tAc "SELECT 1 FROM pg_database WHERE datname = '$OWN_DB'" | grep -q 1 \

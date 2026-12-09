@@ -72,16 +72,22 @@ these with yes or no, plus the detail:
 
 1. **Schema change?** A change to `chronos/sql_models.py` needs an Alembic revision in
    `migrations/versions/` (`uv run alembic revision --autogenerate -m "…"`, then reviewed by hand).
-   `tests/test_migrations.py` fails on drift. `make migrate` runs as the web service's pre-deploy
-   step, while the worker and dispatcher may still run the old code against the new schema, so the
-   migration must be safe for the old code.
+   `tests/test_migrations.py` fails on drift. Only web runs `make migrate`, as its pre-deploy step.
+   The migration must be safe for the old web and worker code on the new schema, and for the new
+   worker code on the old schema. The dispatcher uses Redis only.
 2. **Celery or queued-job compatibility?** A tag push deploys web, worker and dispatcher through
    three separate deploy hooks (`.github/workflows/main.yml`). Tasks already queued by the old code
    reach the new worker, and `JobPayload` entries already in the per-branch Redis lists
    (`chronos/tasks/queue.py`) reach the new dispatcher. If a task is renamed, loses a parameter or
-   gains a parameter with no default, say how old and new code coexist.
+   gains a parameter with no default, say how old and new code coexist. The old dispatcher and
+   worker also still run during a deploy. The old dispatcher acks and drops a job that names a task
+   it does not know, and an old worker fails a call with a keyword argument it does not know. So a
+   release may add a task or an optional parameter, but no producer sends it until the next
+   release, unless the PR body shows that no old worker or dispatcher can receive it. Renaming a
+   Redis key in `chronos/tasks/queue.py`, a `task_routes` entry or a queue name strands queued jobs.
 3. **Caller contract change?** Request and response models in `chronos/pydantic_schema/`, the routes
-   in `chronos/views/`, status codes and Bearer auth. For any change, the impact statement for TC2
+   in `chronos/views/`, status codes and Bearer auth, and the auto-disable callback that
+   `_notify_endpoint_disabled` posts to TC2 or Bobbin. For any change, the impact statement for TC2
    (and Bobbin where it applies) that goes in the PR body.
 4. **Outbound webhook change?** Customer endpoints see the payload shape, the HMAC signature, the
    headers, the `User-Agent`, and the retry and auto-disable behaviour. Any change to these is a

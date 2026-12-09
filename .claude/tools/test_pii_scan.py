@@ -1,13 +1,15 @@
 """Tests for pii_scan.py and the PreToolUse guard hook. Synthetic samples only.
 
-Run with `uv run pytest .claude/tools/test_pii_scan.py`. CI does not run this file (it runs
-`tests/` only), so run it by hand after changing the scanner.
+Run with `uv run pytest .claude/tools` (add `HOOK_PYTHON=/usr/bin/python3` to run the hook under the system
+python3, as Claude Code does). CI does not run this file (it runs `tests/` only), so run it by hand after changing
+the scanner or the hook.
 
 Every sample that must trip the scanner is assembled at runtime (string concatenation) so that
 the scanner's own diff never contains a literal that looks like customer data.
 """
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -16,7 +18,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-import pii_scan  # noqa: E402
+import pii_scan
 
 AT = '@'
 FAKE_EMAIL = 'person' + AT + 'realdomain.test'
@@ -26,7 +28,7 @@ FAKE_AWS_KEY = 'AKIA' + 'ABCDEFGHIJKLMNOP'
 FAKE_KEY = 'Zq7Kp2Lm' + '9Xv4Rt8W' + 'b3Nc6Hd1'
 FAKE_TOKEN = FAKE_KEY + 'Jf5Gs0Ty'
 # A customer-looking endpoint URL: the scheme is split from the host so this file never holds one whole.
-REAL_URL = 'https://' + 'acme-tutors.co.uk/hook'
+REAL_URL = 'https://' + 'acme-tutors.test/hook'
 
 
 def _diff(*added: str, path: str = 'chronos/foo.py', removed: tuple[str, ...] = ()) -> str:
@@ -189,29 +191,83 @@ def test_diff_scans_added_lines_only():
 def test_cli_exit_codes(tmp_path):
     tool = Path(__file__).parent / 'pii_scan.py'
     clean = subprocess.run(
-        [sys.executable, tool, '--text'], input='nothing here\n', capture_output=True, text=True, cwd=tmp_path
+        [sys.executable, tool, '--text'],
+        input='nothing here\n',
+        capture_output=True,
+        text=True,
+        cwd=tmp_path,
+        check=False,
     )
     assert clean.returncode == 0, clean.stderr
     dirty = subprocess.run(
-        [sys.executable, tool, '--text'], input=f'{FAKE_EMAIL}\n', capture_output=True, text=True, cwd=tmp_path
+        [sys.executable, tool, '--text'],
+        input=f'{FAKE_EMAIL}\n',
+        capture_output=True,
+        text=True,
+        cwd=tmp_path,
+        check=False,
     )
     assert dirty.returncode == 1
     assert '<stdin>:1: email' in dirty.stdout
     assert FAKE_EMAIL not in dirty.stdout + dirty.stderr
     missing = subprocess.run(
-        [sys.executable, tool, '--text', str(tmp_path / 'nope.md')], capture_output=True, text=True
+        [sys.executable, tool, '--text', str(tmp_path / 'nope.md')], capture_output=True, text=True, check=False
     )
     assert missing.returncode == 2
+
+
+def test_diff_added_line_starting_with_plus_plus_is_content():
+    # an added line whose text is "++ x" shows as "+++ x": inside a hunk it is content, not a file header
+    diff = (
+        'diff --git a/n.md b/n.md\n--- a/n.md\n+++ b/n.md\n@@ -1,1 +1,3 @@\n ctx\n'
+        f'+++ {FAKE_EMAIL}\n+@@ -9 +9 @@ {FAKE_PHONE}\n'
+    )
+    assert [(h.path, h.line, h.rule) for h in pii_scan.scan_diff(diff)] == [('n.md', 2, 'email'), ('n.md', 3, 'phone')]
+
+
+def test_combined_diff_scans_only_lines_the_merge_adds():
+    diff = (
+        'diff --cc a.txt\n--- a/a.txt\n+++ b/a.txt\n@@@ -1,2 -1,2 +1,3 @@@\n'
+        f'  same\n- {FAKE_PHONE}\n +from one parent\n++{FAKE_EMAIL}\n'
+    )
+    hits = pii_scan.scan_diff(diff)
+    assert [(h.path, h.line, h.rule) for h in hits] == [('a.txt', 3, 'email')]
+
+
+def test_cli_staged_range_and_diff_modes(tmp_path):
+    tool = Path(__file__).parent / 'pii_scan.py'
+    git = ['git', '-C', str(tmp_path)]
+    subprocess.run(['git', 'init', '-q', '-b', 'master', tmp_path], check=True)
+    subprocess.run([*git, 'config', 'user.email', 'ci@example.org'], check=True)
+    subprocess.run([*git, 'config', 'user.name', 'ci'], check=True)
+    subprocess.run([*git, 'config', 'color.ui', 'always'], check=True)  # must not hide added lines
+    subprocess.run([*git, 'commit', '-q', '--allow-empty', '-m', 'base'], check=True)
+    (tmp_path / 'a.txt').write_text(f'{FAKE_EMAIL}\n')
+    subprocess.run([*git, 'add', 'a.txt'], check=True)
+
+    def run(*args, stdin=None):
+        return subprocess.run(
+            [sys.executable, tool, *args], input=stdin, capture_output=True, text=True, cwd=tmp_path, check=False
+        )
+
+    assert run('--staged').returncode == 1
+    subprocess.run([*git, 'commit', '-qm', 'add'], check=True)
+    assert 'a.txt:1: email' in run('--range', 'HEAD~1..HEAD').stdout
+    diff = subprocess.run([*git, 'diff', 'HEAD~1', 'HEAD'], capture_output=True, text=True, check=True).stdout
+    assert run('--diff', stdin=diff).returncode == 1
+    assert run('--range', 'nope..HEAD').returncode == 2
 
 
 # --- guard hook ---------------------------------------------------------------------------------
 
 HOOK = Path(__file__).parent / 'pii_guard_hook.py'
+# The live hook runs under the system python3 (3.9 on macOS): HOOK_PYTHON=/usr/bin/python3 tests that one.
+HOOK_PYTHON = os.environ.get('HOOK_PYTHON', sys.executable)
 
 
 def _run_hook(command: str, cwd: Path) -> dict:
     payload = json.dumps({'tool_name': 'Bash', 'tool_input': {'command': command}, 'cwd': str(cwd)})
-    r = subprocess.run([sys.executable, HOOK], input=payload, capture_output=True, text=True)
+    r = subprocess.run([HOOK_PYTHON, HOOK], input=payload, capture_output=True, text=True, check=False)
     assert r.returncode == 0, r.stderr
     return json.loads(r.stdout) if r.stdout.strip() else {}
 
@@ -228,6 +284,10 @@ def repo(tmp_path):
     (tmp_path / 'a.txt').write_text('base\n')
     subprocess.run(['git', '-C', tmp_path, 'add', '.'], check=True)
     subprocess.run(['git', '-C', tmp_path, 'commit', '-qm', 'base'], check=True)
+    remote = tmp_path.parent / f'{tmp_path.name}-remote.git'
+    subprocess.run(['git', 'init', '-q', '--bare', remote], check=True)
+    subprocess.run(['git', '-C', tmp_path, 'remote', 'add', 'origin', remote], check=True)
+    subprocess.run(['git', '-C', tmp_path, 'push', '-q', '-u', 'origin', 'master'], check=True)
     return tmp_path
 
 
@@ -294,9 +354,14 @@ def test_hook_scans_decoded_base64_blob(repo):
         blob.write_text(json.dumps({'content': base64.b64encode(content).decode(), 'encoding': 'base64'}))
         out = _run_hook(f'gh api repos/o/r/git/blobs --input {blob}', repo)
         assert _decision(out) == decision
-    # a binary blob (a screenshot) whose base64 is full of key-shaped runs is not scanned
-    blob.write_text(json.dumps({'content': base64.b64encode(bytes(range(256)) * 4).decode(), 'encoding': 'base64'}))
+    # an image (a screenshot) whose base64 is full of key-shaped runs is not scanned
+    png = b'\x89PNG\r\n\x1a\n' + bytes(range(256)) * 4
+    blob.write_text(json.dumps({'content': base64.b64encode(png).decode(), 'encoding': 'base64'}))
     assert _run_hook(f'gh api repos/o/r/git/blobs --input {blob}', repo) == {}
+    # text that is not valid UTF-8 is still text: one Latin-1 byte does not hide it
+    latin1 = f'caf\xe9 {REAL_URL}\n'.encode('latin-1')
+    blob.write_text(json.dumps({'content': base64.b64encode(latin1).decode(), 'encoding': 'base64'}))
+    assert _decision(_run_hook(f'gh api repos/o/r/git/blobs --input {blob}', repo)) == 'deny'
 
 
 def test_hook_blocks_when_body_file_unreadable(repo):
@@ -334,10 +399,6 @@ def test_hook_allows_pr_body_with_footer_and_screenshots(repo):
 
 
 def test_hook_scans_commits_being_pushed(repo):
-    remote = repo.parent / 'remote.git'
-    subprocess.run(['git', 'init', '-q', '--bare', remote], check=True)
-    subprocess.run(['git', '-C', repo, 'remote', 'add', 'origin', remote], check=True)
-    subprocess.run(['git', '-C', repo, 'push', '-q', '-u', 'origin', 'master'], check=True)
     (repo / 'a.txt').write_text(f'{FAKE_PHONE}\n')
     subprocess.run(['git', '-C', repo, 'commit', '-qam', 'bad'], check=True)
     out = _run_hook('git push', repo)
@@ -346,8 +407,9 @@ def test_hook_scans_commits_being_pushed(repo):
 
 
 def test_hook_blocks_push_when_range_cannot_be_resolved(repo):
-    # No upstream and no origin/master: the scanner has nothing to compare against, so it must
-    # refuse rather than wave the push through.
+    # No remote-tracking ref: the scanner has nothing to compare against, so it must refuse rather than
+    # wave the push through.
+    subprocess.run(['git', '-C', repo, 'remote', 'remove', 'origin'], check=True)
     out = _run_hook('git push origin HEAD', repo)
     assert _decision(out) == 'deny'
     assert 'could not run' in out['hookSpecificOutput']['permissionDecisionReason']
@@ -402,3 +464,154 @@ def test_hook_handles_git_dash_c(repo):
     subprocess.run(['git', '-C', repo, 'add', 'a.txt'], check=True)
     out = _run_hook(f"git -C {repo} commit -m 'msg'", repo.parent)
     assert _decision(out) == 'deny'
+
+
+def _git(repo: Path, *args: str) -> str:
+    return subprocess.run(['git', '-C', repo, *args], capture_output=True, text=True, check=True).stdout
+
+
+def _commit(repo: Path, name: str, text: str, message: str = 'change') -> None:
+    (repo / name).write_text(text)
+    _git(repo, 'add', name)
+    _git(repo, 'commit', '-qm', message)
+
+
+def test_hook_scan_ignores_git_colour_config(repo):
+    # with color.ui=always every added line starts with an escape code, not "+"
+    _git(repo, 'config', 'color.ui', 'always')
+    (repo / 'a.txt').write_text(f'contact {FAKE_EMAIL}\n')
+    _git(repo, 'add', 'a.txt')
+    assert 'a.txt:1: email' in _run_hook('git commit -m msg', repo)['hookSpecificOutput']['permissionDecisionReason']
+    _git(repo, 'commit', '-qm', 'msg')
+    assert _decision(_run_hook('git push', repo)) == 'deny'
+
+
+def test_hook_scans_every_ref_a_push_sends(repo):
+    _git(repo, 'checkout', '-qb', 'other')
+    _commit(repo, 'b.txt', f'{FAKE_PHONE}\n')
+    _git(repo, 'tag', 'v1')
+    _git(repo, 'checkout', '-q', 'master')
+    for cmd in ('git push origin other', 'git push origin other:main', 'git push --all', 'git push --tags',
+                'git push origin "$BRANCH"', 'git push origin +refs/heads/*:refs/heads/*'):  # fmt: skip
+        out = _run_hook(cmd, repo)
+        assert _decision(out) == 'deny', cmd
+        assert 'b.txt:1: phone' in out['hookSpecificOutput']['permissionDecisionReason'], cmd
+    assert _run_hook('git push origin master', repo) == {}
+    assert _run_hook('git push origin --delete other', repo) == {}
+
+
+def test_hook_scans_each_pushed_commit_not_only_the_end_state(repo):
+    _commit(repo, 'a.txt', f'{FAKE_EMAIL}\n')
+    _commit(repo, 'a.txt', 'clean again\n')
+    assert 'a.txt:1: email' in _run_hook('git push', repo)['hookSpecificOutput']['permissionDecisionReason']
+
+
+def test_hook_push_of_a_merge_skips_content_the_remote_has(repo):
+    # master already holds the phone number on the remote; merging it into a branch publishes nothing new
+    _git(repo, 'checkout', '-qb', 'feature')
+    _commit(repo, 'f.txt', 'feature\n')
+    _git(repo, 'checkout', '-q', 'master')
+    _commit(repo, 'm.txt', f'{FAKE_PHONE}\n')
+    subprocess.run(['git', '-C', repo, 'push', '-q', 'origin', 'master'], check=True)
+    _git(repo, 'checkout', '-q', 'feature')
+    _git(repo, 'merge', '-q', '--no-edit', 'master')
+    assert _run_hook('git push origin feature', repo) == {}
+
+
+def test_hook_scans_multi_line_and_heredoc_commit_messages(repo):
+    (repo / 'a.txt').write_text('fine\n')
+    _git(repo, 'add', 'a.txt')
+    for cmd in (
+        f'git commit -m "$(cat <<\'EOF\'\nfix (a; b) | c\n\nreported by {FAKE_EMAIL}\nEOF\n)"',
+        f'git commit -m "first line\nreported by {FAKE_EMAIL}"',
+        f'git commit -m "a; b && c | d {FAKE_EMAIL}"',
+    ):
+        assert _decision(_run_hook(cmd, repo)) == 'deny', cmd
+    assert _run_hook('git commit -m "$(cat <<\'EOF\'\nfix (a; b) | c\nEOF\n)"', repo) == {}
+
+
+def test_hook_sees_through_wrappers_options_and_aliases(repo):
+    (repo / 'a.txt').write_text(f'contact {FAKE_EMAIL}\n')
+    _git(repo, 'add', 'a.txt')
+    (repo / 'sub').mkdir()
+    _git(repo, 'config', 'alias.ci', 'commit -q')
+    for cmd in (
+        'git -c user.name=x commit -m msg',
+        'git --no-pager commit -m msg',
+        "bash -c 'git commit -m msg'",
+        'env GIT_EDITOR=true git commit -m msg',
+        'cd sub && git commit -m msg',
+        'git ci -m msg',
+    ):
+        assert 'a.txt:1: email' in _run_hook(cmd, repo)['hookSpecificOutput']['permissionDecisionReason'], cmd
+    for cmd in ('git --git-dir=.git commit -m msg', 'cd "$DIR" && git commit -m msg'):
+        assert 'could not run' in _run_hook(cmd, repo)['hookSpecificOutput']['permissionDecisionReason'], cmd
+
+
+def test_hook_scans_every_gh_write(repo):
+    notes = repo / 'notes.md'
+    notes.write_text(f'{FAKE_EMAIL}\n')
+    for cmd in (
+        f'gh release create v1 --notes "{FAKE_EMAIL}"',
+        f'gh pr merge 1 --squash --body "{FAKE_EMAIL}"',
+        f'gh issue close 1 --comment "{FAKE_EMAIL}"',
+        f'gh gist create {notes}',
+        f'gh release create v1 --notes-file {notes}',
+        f'gh label create x --description "{FAKE_EMAIL}"',
+    ):
+        assert _decision(_run_hook(cmd, repo)) == 'deny', cmd
+    for cmd in ('gh pr view 1', 'gh pr diff 1', 'gh run list', 'gh search prs x', 'gh api repos/o/r/pulls/1'):
+        assert _run_hook(cmd, repo) == {}, cmd
+
+
+def test_hook_refuses_text_it_cannot_see(repo):
+    (repo / 'body.md').write_text('fine\n')
+    for cmd in (
+        'gh pr comment 1 --body "$BODY"',
+        'gh pr comment 1 --body "$(git log -1 --format=%B)"',
+        'gh pr comment 1 --body "$(head -5 body.md)"',
+        'gh api repos/o/r/issues/1/comments -f body="$X"',
+        'gh pr comment 1 --body-file - <<EOF\n$(cat notes)\nEOF',
+        'cat body.md | gh pr comment 1 --body-file /dev/stdin',
+    ):
+        out = _run_hook(cmd, repo)
+        assert _decision(out) == 'deny', cmd
+        assert 'could not run' in out['hookSpecificOutput']['permissionDecisionReason'], cmd
+    # what it can see through is scanned, not refused
+    for cmd in (
+        'gh pr comment 1 --body "`cat body.md`"',
+        'gh pr comment 1 --body-file /dev/stdin < body.md',
+        "gh pr comment 1 --body-file - <<'EOF'\n$(cat notes) stays literal\nEOF",
+        'gh api "repos/$REPO/pulls/1" --jq .body',
+        'gh pr comment "$PR" --body fine',
+    ):
+        assert _run_hook(cmd, repo) == {}, cmd
+
+
+def test_hook_scans_commits_gh_pr_create_may_push(repo):
+    _commit(repo, 'a.txt', f'{FAKE_PHONE}\n')
+    assert _decision(_run_hook('gh pr create --title t --body ok', repo)) == 'deny'
+
+
+def test_hook_fails_closed(repo, tmp_path):
+    r = subprocess.run([HOOK_PYTHON, HOOK], input='not json', capture_output=True, text=True, check=False)
+    assert json.loads(r.stdout)['hookSpecificOutput']['permissionDecision'] == 'deny'
+    lone = tmp_path / 'lone'
+    lone.mkdir()
+    (lone / 'pii_guard_hook.py').write_text(HOOK.read_text())  # no pii_scan.py next to it
+    payload = json.dumps({'tool_name': 'Bash', 'tool_input': {'command': 'git push'}, 'cwd': str(repo)})
+    r = subprocess.run(
+        [HOOK_PYTHON, lone / 'pii_guard_hook.py'], input=payload, capture_output=True, text=True, check=False
+    )
+    assert json.loads(r.stdout)['hookSpecificOutput']['permissionDecision'] == 'deny'
+
+
+def test_hook_leaves_read_only_shell_alone(repo):
+    for cmd in (
+        'git log --oneline -5 | head -3 && git status --short',
+        'for f in *.txt; do git diff -- "$f"; done',
+        'git show HEAD:a.txt > /tmp/x 2>&1 || echo "no (file)"',
+        "echo 'unterminated",
+        'cat <<EOF\nno end',
+    ):
+        assert _run_hook(cmd, repo) == {}, cmd
