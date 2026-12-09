@@ -14,10 +14,10 @@ __all__ = [
     'BobbinWebhookSend',
     'MessageResponse',
     'RequestData',
-    'WebhookLogsResponse',
     'TCDeleteIntegration',
     'TCIntegration',
     'TCIntegrations',
     'TCPublicProfileWebhook',
     'TCWebhook',
+    'WebhookLogsResponse',
 ]

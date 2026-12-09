@@ -1,5 +1,3 @@
-from typing import Optional
-
 from pydantic import BaseModel
 
 
@@ -14,7 +12,7 @@ class WebhookLogsResponse(BaseModel):
 
     logs: list[dict]
     count: int
-    message: Optional[str] = None
+    message: str | None = None
 
 
 class RequestData(BaseModel):

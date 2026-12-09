@@ -10,8 +10,8 @@ from chronos.utils import settings as _app_settings
 
 init_sentry(for_celery_worker=False)
 
-from chronos.views import bobbin_router, main_router  # noqa: E402
-from chronos.worker import cronjob, lifespan  # noqa: E402
+from chronos.views import bobbin_router, main_router
+from chronos.worker import cronjob, lifespan
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 

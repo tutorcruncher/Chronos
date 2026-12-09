@@ -39,7 +39,7 @@ def get_dft_endpoint_deletion_data(**kwargs) -> dict:
     return endpoint_dict
 
 
-def get_dft_webhook_data(branch_id: int = None, **kwargs) -> dict:
+def get_dft_webhook_data(branch_id: int | None = None, **kwargs) -> dict:
     branch_id = branch_id or 99
     webhook_dict = {
         'events': [{'branch': branch_id, 'event': 'test_event', 'data': {'test': 'data'}}],
@@ -81,7 +81,7 @@ def get_dft_con_webhook_data(**kwargs) -> dict:
     return webhook_dict
 
 
-def get_dft_get_log_data(tc_id: int = None, **kwargs) -> dict:
+def get_dft_get_log_data(tc_id: int | None = None, **kwargs) -> dict:
     webhook_dict = {
         'tc_id': tc_id or 1,
         'page': 0,
@@ -91,7 +91,7 @@ def get_dft_get_log_data(tc_id: int = None, **kwargs) -> dict:
     return webhook_dict
 
 
-def get_dft_webhook_log_data(branch_id: int = None, webhook_endpoint_id: int = None, **kwargs) -> dict:
+def get_dft_webhook_log_data(branch_id: int | None = None, webhook_endpoint_id: int | None = None, **kwargs) -> dict:
     branch_id = branch_id or 99
     webhook_log_dict = {
         'request_headers': json.dumps({'User-Agent': 'TutorCruncher', 'Content-Type': 'application/json'}),
