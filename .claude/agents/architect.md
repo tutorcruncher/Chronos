@@ -46,10 +46,12 @@ diff yourself; never reuse an old report.
 Work through every one that the diff touches. Each cites the changed `path:line`.
 
 ### 1. Schema change
-- A change to `chronos/sql_models.py` needs a new revision in `migrations/versions/`, made with
+- A change to a table, column, index or constraint in `chronos/sql_models.py` needs a new revision in
+  `migrations/versions/`, made with
   `uv run alembic revision --autogenerate` and then read by hand (autogenerate misses renames and
   server defaults). `uv run alembic heads` must show exactly one head. Missing revision or two
-  heads: BLOCKER. `tests/test_migrations.py` fails on drift; check it was not weakened.
+  heads: BLOCKER. An edit there that leaves the schema alone (an enum used only in Python, a `__repr__`)
+  needs none. `tests/test_migrations.py` fails on drift; check it was not weakened.
 - The migration must be safe for the old web and worker code on the new schema, and for the new
   worker code on the old schema. Only web runs `make migrate`, as its pre-deploy command. The old
   web instance serves on the new schema until the new one is live. The old worker keeps running
@@ -62,7 +64,9 @@ Work through every one that the diff touches. Each cites the changed `path:line`
   inside `op.get_context().autocommit_block()`; a plain build locks the table for the whole build.
 - A new `NOT NULL` column on an existing table needs a server default, and the default stays until
   the next release. A backfill alone is not enough: the old worker inserts a `WebhookLog` row for
-  every attempt, and the old web code inserts `WebhookEndpoint` rows, without the new column.
+  every attempt, and the old web code inserts `WebhookEndpoint` rows, without the new column. The
+  model field declares the same default (`sa_column_kwargs={'server_default': ...}`), or the drift
+  test fails; the next release removes both.
 
 ### 2. Celery and queued-job compatibility
 Tasks queued by the old code reach the new worker, and `JobPayload` entries already in the
@@ -83,8 +87,10 @@ per-branch Redis lists (`chronos/tasks/queue.py`) reach the new dispatcher.
   release may add a task or an optional parameter, but no producer sends it until the next release,
   unless the PR body shows that no old worker or dispatcher can receive it. Missing: BLOCKER.
 - The Redis key names (`BRANCH_KEY_TEMPLATE`, `ACTIVE_BRANCHES_KEY`, `CURSOR_KEY` in
-  `chronos/tasks/queue.py`), `task_routes` and the queue names (`celery`, `dispatcher` in
-  `chronos/worker.py`) must not change. A change strands the jobs already queued under the old names.
+  `chronos/tasks/queue.py`) and the queue names must not change: `dispatcher` (`task_routes` in
+  `chronos/worker.py`) and `celery` (Celery's default queue, which `get_celery_queue_length` in
+  `chronos/tasks/queue.py` measures). A `task_default_queue` or `task_queues` setting renames them too.
+  A change strands the jobs already queued under the old names, and backpressure reads an empty list.
 - Task arguments are JSON (`task_serializer='json'`): no datetimes, models or bytes.
 - The PR body must say how old and new code coexist for any of these changes.
 
@@ -132,15 +138,25 @@ Any change needs an "Outbound webhooks" statement in the PR body. Missing: BLOCK
   `jobs:branch:{id}` collide between a TC2 branch and a Bobbin org with the same id: the key needs
   the provider. Adding the provider renames the key, so it also needs a migration of the jobs
   already queued under the old keys (see check 2).
-- The new dispatcher loop starts 60 s after its worker is ready
-  (`job_dispatcher_task.apply_async(countdown=60)` in `chronos/tasks/worker_startup.py`). The old
-  dispatcher instance may still run during that time, so the old and new loops may overlap.
+- The new dispatcher worker starts its loop by sending `job_dispatcher_task` with `countdown=60` to
+  the `dispatcher` queue (`chronos/tasks/worker_startup.py`). The old dispatcher worker still consumes
+  that queue during a deploy, so two things can happen:
+  - The loops overlap. On a live deploy the old loop kept dispatching for about 2 minutes after the
+    new one started.
+  - The old worker takes the start message. Its own loop task was acked at start (`acks_late=False`),
+    so prefetch lets it take one more message, which it holds unacked and never runs. In a local run
+    of two dispatcher workers with the `Procfile` flags, the running worker took the new worker's
+    message, and after it was killed no loop ran. kombu restores an unacked message only after
+    `visibility_timeout` (3,600 s by default; `chronos/worker.py` sets no `broker_transport_options`).
+    This was not seen on the live deploy above.
+
   `dispatch_cycle` peeks a branch's head job (`job_queue.peek`), sends it (`task.apply_async`), then
   acks it (`job_queue.ack`), with no lock. The ack pops whatever job is at the head (`LPOP` in
   `JobQueue._ACK_SCRIPT`). So two loops can send the same job twice, and the second ack can then
   drop the next job unsent. A change to the start countdown, to the dispatcher's concurrency
-  (`-c 1` in `Procfile`) or to the peek, send, ack order needs a statement in the PR body on how
-  overlapping loops behave.
+  (`-c 1` in `Procfile`), to the loop task's `acks_late`, to `worker_prefetch_multiplier`, to
+  `broker_transport_options` or to the peek, send, ack order needs a statement in the PR body on how
+  the old and new loops behave.
 
 ### Scope
 - Changes unrelated to the PR's stated purpose: SUGGESTED, name them so the author can split.

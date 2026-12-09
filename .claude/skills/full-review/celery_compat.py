@@ -11,13 +11,15 @@ Compares, between the two revisions:
   `name=` or Celery's default `<module>.<function>`;
 - the fields of `JobPayload` in `chronos/tasks/queue.py`, which the dispatcher reads back from Redis;
 - the Redis key constants in `chronos/tasks/queue.py` (`*_KEY`, `*_TEMPLATE`), under which queued jobs sit;
-- `task_routes` in `chronos/worker.py`, which names the queue each task is sent to.
+- the queue settings (`task_routes`, `task_default_queue`, `task_queues`) wherever `chronos/` sets them, and
+  the queue names `chronos/tasks/queue.py` reads with `llen` (`celery` is Celery's default queue).
 
 Fails (exit 1) when a task name disappears (removed, renamed or moved module), when a task loses a
 parameter, when a task gains a parameter with no default or a parameter loses its default, when a
 positional parameter moves (queued calls such as the retries pass `args=[...]` by position), when
-`JobPayload` loses a field or gains one with no default (`Field(...)` counts as no default), or when a
-Redis key or a task route changes. Exit 2 when git cannot read a revision. Standard library only.
+`JobPayload` loses a field or gains one with no default (`Field(...)` and `Field(default=...)` count as no
+default), when a Redis key changes or a new one appears (code may move to it and strand the jobs under the
+old one), or when a queue setting or a measured queue name changes. Exit 2 when git cannot read a revision. Standard library only.
 
 It checks old work reaching new code. New work reaching old code (a new task, or a new optional parameter
 an old worker does not know) is the deploy question the architect answers; this gate cannot see it.
@@ -30,7 +32,6 @@ import subprocess
 import sys
 
 QUEUE_PATH = 'chronos/tasks/queue.py'
-WORKER_PATH = 'chronos/worker.py'
 
 
 def _git(*args: str) -> str:
@@ -85,9 +86,8 @@ def _has_default(value: ast.expr | None) -> bool:
     if value is None:
         return False
     if isinstance(value, ast.Call) and getattr(value.func, 'id', getattr(value.func, 'attr', None)) == 'Field':
-        if any(k.arg in ('default', 'default_factory') for k in value.keywords):
-            return True
-        return bool(value.args) and not (isinstance(value.args[0], ast.Constant) and value.args[0].value is ...)
+        given = [k.value for k in value.keywords if k.arg in ('default', 'default_factory')] + value.args[:1]
+        return any(not (isinstance(v, ast.Constant) and v.value is ...) for v in given)
     return True
 
 
@@ -114,12 +114,24 @@ def redis_keys(sources: dict[str, str]) -> dict[str, str]:
     return keys
 
 
-def task_routes(sources: dict[str, str]) -> str:
-    """The `task_routes=` literal in chronos/worker.py, as source text ('' when there is none)."""
-    for node in ast.walk(ast.parse(sources.get(WORKER_PATH, ''))):
-        if isinstance(node, ast.keyword) and node.arg == 'task_routes':
-            return ast.dump(node.value)
-    return ''
+QUEUE_SETTINGS = ('task_routes', 'task_default_queue', 'task_queues')
+
+
+def queue_settings(sources: dict[str, str]) -> dict[str, str]:
+    """Each queue setting under chronos/, as a keyword (`task_routes=...`) or an assignment
+    (`conf.task_default_queue = ...`), mapped to its value's AST dump; plus the queue names queue.py measures."""
+    found: dict[str, str] = {}
+    for path, src in sorted(sources.items()):
+        for node in ast.walk(ast.parse(src)):
+            if isinstance(node, ast.keyword) and node.arg in QUEUE_SETTINGS:
+                found[node.arg] = ast.dump(node.value)
+            elif isinstance(node, ast.Assign):
+                for t in node.targets:
+                    if isinstance(t, ast.Attribute) and t.attr in QUEUE_SETTINGS:
+                        found[t.attr] = ast.dump(node.value)
+            elif path == QUEUE_PATH and isinstance(node, ast.Call) and getattr(node.func, 'attr', None) == 'llen':
+                found['llen'] = found.get('llen', '') + ''.join(ast.dump(a) for a in node.args)
+    return found
 
 
 def compare(old: dict[str, str], new: dict[str, str]) -> list[str]:
@@ -151,8 +163,13 @@ def compare(old: dict[str, str], new: dict[str, str]) -> list[str]:
     for k, v in sorted(old_keys.items()):
         if new_keys.get(k) != v:
             problems.append(f'Redis key {k} changed or is gone: jobs already queued under {v!r} are stranded')
-    if task_routes(old) != task_routes(new):
-        problems.append('task_routes changed: queued tasks sit on the old queue, which no worker may consume')
+    for k in sorted(set(new_keys) - set(old_keys)):
+        problems.append(f'Redis key {k} is new: jobs queued under the old keys are stranded if code moves to it')
+    old_queues, new_queues = queue_settings(old), queue_settings(new)
+    for k in sorted(set(old_queues) | set(new_queues)):
+        if old_queues.get(k) != new_queues.get(k):
+            what = 'the queue queue.py measures' if k == 'llen' else k
+            problems.append(f'{what} changed: queued tasks sit on the old queue, which no worker may consume')
     return problems
 
 

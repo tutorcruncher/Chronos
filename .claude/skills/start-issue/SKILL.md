@@ -70,8 +70,8 @@ questions below. For a bug or a change with no design choice, draft the plan you
 Write `${WT}/.claude/plans/<n>-<slug>.md` (gitignored) and present it. The plan answers each of
 these with yes or no, plus the detail:
 
-1. **Schema change?** A change to `chronos/sql_models.py` needs an Alembic revision in
-   `migrations/versions/` (`uv run alembic revision --autogenerate -m "…"`, then reviewed by hand).
+1. **Schema change?** A change to a table, column, index or constraint in `chronos/sql_models.py`
+   needs an Alembic revision in `migrations/versions/` (`uv run alembic revision --autogenerate -m "…"`, then reviewed by hand).
    `tests/test_migrations.py` fails on drift. Only web runs `make migrate`, as its pre-deploy step.
    The migration must be safe for the old web and worker code on the new schema, and for the new
    worker code on the old schema. The dispatcher uses Redis only.
@@ -116,7 +116,7 @@ Never use bare `git stash`; the stash is shared across worktrees.
 - Fixtures from `tests/conftest.py` and builders from `tests/test_helpers.py`; outbound HTTP through
   `respx`; assert status code and body; `*.example.com` URLs and placeholders only.
 - JSON-serialisable task arguments; provider-scoped endpoint queries; a Bearer check on every new
-  route; a revision in `migrations/versions/` for every model change.
+  route; a revision in `migrations/versions/` for every change to a table, column, index or constraint.
 - `TESTING=True uv run pytest tests/<changed files>` and `make lint` (ruff only; there is no type
   checker) green before review. Report counts.
 - Update `CLAUDE.md` when behaviour, the API, settings, the worker or dispatcher, data models or

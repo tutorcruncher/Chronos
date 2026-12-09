@@ -50,8 +50,10 @@ DSN from `chronos.settings` (`pg_dsn`, or `test_pg_dsn` when `TESTING`), so you 
 
 > **Adopting Alembic on a pre-existing live DB:** if the `webhookendpoint`/`webhooklog` tables were
 > created by the old `create_all` path (no `alembic_version` table yet), baseline the DB once with
-> `alembic stamp head` instead of `alembic upgrade head`, so Alembic records the current revision
-> without trying to re-create existing tables. Fresh databases just use `make migrate`.
+> `alembic stamp` and the revision its tables already match, then run `make migrate` for the rest. A
+> `webhookendpoint` table that still has `branch_id` matches `1cefaa1e870b`; one that already has
+> `provider`, `org_id` and `bobbin_id` matches `d86426f71dca`. `alembic stamp head` would record the
+> Bobbin revision without running it. Fresh databases just use `make migrate`.
 
 # SetUp a new live system
 To set up the Chronos system in render follow these steps:
@@ -108,6 +110,7 @@ backward-compatible: the old web and worker code read `branch_id` until their ne
 
 When deploying to an existing live system:
 
-1. Push the tag during low traffic. The web pre-deploy command runs the migration.
-2. Set `bobbin_shared_key` (and optionally `bobbin_endpoint_disabled_url`) as environment variables on
-   the **web and worker** services.
+1. Set `bobbin_shared_key` (and optionally `bobbin_endpoint_disabled_url`) as environment variables on
+   the **web and worker** services. The running code ignores settings it does not know. Until the key
+   is set, `/bobbin/*` accepts the default key in `chronos/settings.py`, which is public.
+2. Push the tag during low traffic. The web pre-deploy command runs the migration.

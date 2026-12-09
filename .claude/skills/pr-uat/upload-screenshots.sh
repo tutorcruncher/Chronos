@@ -26,6 +26,12 @@ for arg in "$@"; do
   fi
 done
 [ "${#FILES[@]}" -ge 1 ] || { echo "no image files given" >&2; exit 2; }
+for f in "${FILES[@]}"; do  # only images: anything else could carry text that nobody scanned
+  case "$(file -b --mime-type "$f")" in
+    image/png|image/jpeg) ;;
+    *) echo "refusing to upload $f: not a PNG or JPEG image" >&2; exit 1 ;;
+  esac
+done
 # The PII hook cannot see what this script sends: scan the names and the commit message ($DIR) here.
 printf '%s\n' "$DIR" "${FILES[@]##*/}" | python3 "$(dirname "$0")/../../tools/pii_scan.py" --text \
   || { echo "refusing to upload: a file or directory name looks like customer data" >&2; exit 1; }

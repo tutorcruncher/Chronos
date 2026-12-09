@@ -41,7 +41,7 @@ LABEL_RE = re.compile(r'^\*\*\[[A-Z]+\]\*\*\s*')
 
 
 def gh(args: list[str], stdin: str | None = None) -> subprocess.CompletedProcess:
-    return subprocess.run(['gh', *args], capture_output=True, text=True, input=stdin, check=False)
+    return subprocess.run(['gh', *args], capture_output=True, text=True, errors='replace', input=stdin, check=False)
 
 
 def commentable_lines(pr: str) -> set[tuple[str, int]]:

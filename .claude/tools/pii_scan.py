@@ -141,9 +141,20 @@ DIFF_FILE_RE = re.compile(r'^\+\+\+ (?:b/)?(.*)$')
 HUNK_RE = re.compile(r'^(@@+) ((?:-\d+(?:,\d+)? )+)\+(\d+)(?:,(\d+))? @@+')
 ANSI_RE = re.compile(r'\x1b\[[0-9;]*[A-Za-z]')  # colour codes in a diff piped in from `git diff --color`
 # Every git call that feeds the scanner: no colour codes, no external diff or textconv driver, no
-# diff.relative, and fixed a/ b/ prefixes, whatever the user's git config says.
-GIT_PLAIN = ['git', '-c', 'color.ui=never', '-c', 'core.quotePath=false']
-DIFF_PLAIN = ['--no-color', '--no-ext-diff', '--no-textconv', '--no-relative', '--src-prefix=a/', '--dst-prefix=b/']
+# diff.relative, root commits shown, fixed a/ b/ prefixes, and content git would call binary (a NUL byte,
+# UTF-16, a `-diff` attribute) shown as text, whatever the user's git config says.
+GIT_PLAIN = ['git', '-c', 'color.ui=never', '-c', 'core.quotePath=false', '-c', 'log.showRoot=true']
+DIFF_PLAIN = [
+    '--no-color',
+    '--no-ext-diff',
+    '--no-textconv',
+    '--no-relative',
+    '--text',
+    '--src-prefix=a/',
+    '--dst-prefix=b/',
+]
+# Images are read by a person before they are published (/pr-uat); as text they are noise
+IMAGE_PATH_RE = re.compile(r'(?i)\.(?:png|jpe?g|gif|webp|ico)$')
 DEFAULT_DENYLIST = Path('.claude') / 'pii-denylist.txt'
 
 
@@ -333,14 +344,14 @@ def scan_diff(diff: str, denylist: list[str] | None = None) -> list[Hit]:
     """Scan only the added lines of a diff, reporting new-file line numbers."""
     hits = []
     for path, n, kind, text in diff_lines(diff):
-        if kind == '+':
+        if kind == '+' and not IMAGE_PATH_RE.search(path):
             hits.extend(Hit(path, n, rule, detail) for rule, detail in scan_line(text, denylist))
     return hits
 
 
 def git(args: list[str], cwd: Path | None = None) -> str:
     """Run git with the scanner's fixed config; a failure is a ScanError, never an empty result."""
-    r = subprocess.run([*GIT_PLAIN, *args], capture_output=True, text=True, check=False, cwd=cwd)
+    r = subprocess.run([*GIT_PLAIN, *args], capture_output=True, text=True, errors='replace', check=False, cwd=cwd)
     if r.returncode != 0:
         raise ScanError(f'git {" ".join(args)} failed: {r.stderr.strip() or r.stdout.strip()}')
     return r.stdout

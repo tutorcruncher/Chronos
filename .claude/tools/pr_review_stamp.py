@@ -43,7 +43,7 @@ SHA_RE = re.compile(r'^[0-9a-f]{7,40}$')
 
 
 def gh(args: list[str]) -> str:
-    r = subprocess.run(['gh', *args], capture_output=True, text=True, check=False)
+    r = subprocess.run(['gh', *args], capture_output=True, text=True, errors='replace', check=False)
     if r.returncode != 0:
         sys.exit(f'`gh {" ".join(args)}` failed (exit {r.returncode}): {r.stderr.strip()}')
     return r.stdout.strip()

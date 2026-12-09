@@ -60,7 +60,7 @@ def test_reserved_domains_pass_and_lookalikes_hit():
 
 def test_package_version_pins_pass():
     assert pii_scan.scan_text('https://cdn.jsdelivr.net/npm/xterm' + AT + '5.3.0/lib/xterm.js', 'x.sh') == []
-    assert [h.rule for h in pii_scan.scan_text('person' + AT + 'mail.co.uk', 'x.py')] == ['email']
+    assert [h.rule for h in pii_scan.scan_text(FAKE_EMAIL, 'x.py')] == ['email']
 
 
 def test_phone_number_hits():
@@ -129,7 +129,7 @@ def test_url_lookalikes_and_internal_hosts_hit():
         'https://' + 'logfire-eu.pydantic.dev/org/project',
         'https://' + 'acme.sentry.io/issues/1/',
         'http://' + '[fe80::1',
-        'HTTPS://' + 'acme-tutors.co.uk/hook',
+        'HTTPS://' + 'acme-tutors.test/hook',
     ):
         assert [h.rule for h in pii_scan.scan_text(url, 'x.md')] == ['url'], url
 
@@ -615,3 +615,231 @@ def test_hook_leaves_read_only_shell_alone(repo):
         'cat <<EOF\nno end',
     ):
         assert _run_hook(cmd, repo) == {}, cmd
+
+
+def _reason(out: dict) -> str:
+    return out.get('hookSpecificOutput', {}).get('permissionDecisionReason', '')
+
+
+@pytest.fixture
+def staged_pii(repo):
+    (repo / 'a.txt').write_text(f'contact {FAKE_EMAIL}\n')
+    _git(repo, 'add', 'a.txt')
+    return repo
+
+
+def test_hook_finds_git_and_gh_anywhere_in_a_command(staged_pii):
+    repo = staged_pii
+    for cmd in (
+        'timeout 60 git commit -m msg',
+        'nice -n 5 git commit -m msg',
+        'sudo -u ci git commit -m msg',
+        'time -p git commit -m msg',
+        'command -p git commit -m msg',
+        'exec -a x git commit -m msg',
+        'env -S "A=1" git commit -m msg',
+        'caffeinate -i git commit -m msg',
+        '/usr/bin/git commit -m msg',
+        'if true; then git commit -m msg; fi',
+        '{ git commit -m msg; }',
+        '! git commit -m msg',
+        'while false; do :; done; until git commit -m msg; do break; done',
+        'echo "$(git commit -m msg)"',
+        'echo `git commit -m msg`',
+        'cat <(git commit -m msg)',
+        'X=$(git commit -m msg)',
+        'eval git commit -m msg',
+        'eval "git commit -m msg"',
+        "bash <<'EOF'\ngit commit -m msg\nEOF",
+        "sh <<< 'git commit -m msg'",
+    ):
+        assert 'a.txt:1: email' in _reason(_run_hook(cmd, repo)), cmd
+
+
+def test_hook_refuses_commands_it_cannot_see(staged_pii):
+    repo = staged_pii
+    for cmd in (
+        'ls | xargs git commit -m msg',
+        'echo a.txt | xargs git add && git commit -m msg',
+        'printf "%s" a.txt | xargs gh gist create',
+        'CMD=$(git config --get alias.x); eval "$CMD"',
+        'CMD=$(git config --get alias.x); bash -c "$CMD"',
+        "echo 'git commit -m msg' | bash",
+        'GIT_DIR=/tmp/other.git git commit -m msg',
+        'GIT_INDEX_FILE=/tmp/idx git commit -m msg',
+        'export GIT_WORK_TREE=/tmp/x; git commit -m msg',
+        'GIT_DIR=/tmp/other.git; git push',
+        'git -C "$(mktemp -d)" commit -m msg',
+    ):
+        assert 'could not run' in _reason(_run_hook(cmd, repo)), cmd
+
+
+def test_hook_scans_what_a_commit_pathspec_or_all_commits(repo):
+    (repo / 'a.txt').write_text(f'contact {FAKE_EMAIL}\n')  # changed, not staged
+    for cmd in (
+        'git commit -m msg a.txt',
+        'git commit -m msg -- a.txt',
+        'git commit -o a.txt -m msg',
+        'git commit -i a.txt -m msg',
+        'git commit --only -m msg a.txt',
+        'git commit -am msg',
+        'git commit -qa -m msg',
+        'git commit --all -m msg',
+        'git commit --pathspec-from-file=list.txt -m msg',
+    ):
+        assert 'a.txt:1: email' in _reason(_run_hook(cmd, repo)), cmd
+    # a flag value is not a pathspec, so a clean commit with only flags stays clean
+    assert _run_hook('git commit -m "a.txt" --author "ci <ci@example.org>"', repo) == {}
+
+
+def test_hook_resolves_variables_set_in_the_line_and_known_directories(staged_pii):
+    repo = staged_pii
+    (repo / 'sub').mkdir()
+    (repo / 'body.md').write_text(f'{FAKE_PHONE}\n')
+    for cmd in (
+        'WT=$(git rev-parse --show-toplevel) && cd "$WT" && git commit -m msg',
+        'cd sub && git -C "$(git rev-parse --show-toplevel)" commit -m msg',
+        'git -C "$(pwd)" commit -m msg',
+        f'WT={repo}; cd "$WT"; git commit -m msg',
+        'A=1 B=sub; cd "$B" && git commit -m msg',
+        'pushd sub && git commit -m msg',
+        'pushd sub && popd && git commit -m msg',
+    ):
+        assert 'a.txt:1: email' in _reason(_run_hook(cmd, repo)), cmd
+    # a variable set to known text is scanned as that text
+    assert 'phone' in _reason(_run_hook(f'B="call {FAKE_PHONE}"; gh pr comment 1 --body "$B"', repo))
+    assert _run_hook('B=fine; gh pr comment 1 --body "$B"', repo) == {}
+
+
+def test_hook_keeps_a_subshell_cd_inside_the_subshell(staged_pii):
+    out = _run_hook('(cd "$UNKNOWN_DIR" && ls) && git commit -m msg', staged_pii)
+    assert 'a.txt:1: email' in _reason(out)
+    assert 'could not run' in _reason(_run_hook('(cd "$UNKNOWN_DIR" && git commit -m msg)', staged_pii))
+
+
+def test_hook_handles_ansi_c_quotes(repo):
+    # $'it\'s' is one word; the escaped quote must not swallow the rest of the line
+    assert 'could not run' in _reason(_run_hook("echo $'it\\'s' && gh pr comment 1 --body \"$X\"", repo))
+    assert _decision(_run_hook(f"gh pr comment 1 --body $'line\\nby {FAKE_EMAIL}'", repo)) == 'deny'
+
+
+def test_hook_tracks_files_written_earlier_in_the_line(repo):
+    cmd = "cat > {f} <<'EOF'\n{text}\nEOF\ngh pr comment 1 --body-file {f}"
+    assert _run_hook(cmd.format(f='new-body.md', text='all placeholders'), repo) == {}
+    assert _decision(_run_hook(cmd.format(f='new-body.md', text=FAKE_EMAIL), repo)) == 'deny'
+    assert _run_hook('echo fine > b.md && gh pr comment 1 --body-file b.md', repo) == {}
+    for cmd in ('curl -s localhost > b.md && gh pr comment 1 --body-file b.md',
+                'git log -1 --format=%B > m.txt && git commit -F m.txt'):  # fmt: skip
+        assert 'written earlier' in _reason(_run_hook(cmd, repo)), cmd
+
+
+def test_hook_scans_a_repository_with_no_commits_yet(tmp_path):
+    subprocess.run(['git', 'init', '-q', tmp_path], check=True)
+    (tmp_path / 'new.py').write_text(f'to = "{FAKE_EMAIL}"\n')
+    assert 'new.py:1: email' in _reason(_run_hook('git add . && git commit -m init', tmp_path))
+    _git(tmp_path, 'add', 'new.py')
+    assert 'new.py:1: email' in _reason(_run_hook('git commit -m init new.py', tmp_path))
+
+
+def test_hook_allows_a_repository_the_line_creates(repo):
+    assert _run_hook('mkdir fresh && cd fresh && git init -q && git add . && git commit -qm init', repo) == {}
+    assert 'could not run' in _reason(_run_hook('mkdir fresh && cd fresh && git push', repo))
+
+
+def test_hook_scans_binary_looking_text_and_skips_images(repo):
+    (repo / 'nul.txt').write_bytes(b'\x00' + f'contact {FAKE_EMAIL}\n'.encode())
+    (repo / 'shot.png').write_bytes(b'\x89PNG\r\n\x1a\n' + f'{FAKE_EMAIL}\n'.encode())
+    _git(repo, 'add', 'nul.txt', 'shot.png')
+    reason = _reason(_run_hook('git commit -m msg', repo))
+    assert 'nul.txt:1: email' in reason
+    assert 'shot.png' not in reason
+
+
+def test_hook_push_scan_ignores_log_and_encoding_config(repo):
+    _git(repo, 'config', 'log.showRoot', 'false')
+    _git(repo, 'checkout', '-q', '--orphan', 'lone')
+    _git(repo, 'rm', '-q', '--cached', 'a.txt')
+    (repo / 'a.txt').write_bytes(f'caf\xe9 {FAKE_EMAIL}\n'.encode('latin-1'))
+    _git(repo, 'add', 'a.txt')
+    _git(repo, 'commit', '-qm', 'root')
+    assert 'a.txt:1: email' in _reason(_run_hook('git push origin lone', repo))
+
+
+def test_hook_scans_annotated_tag_messages(repo):
+    _git(repo, 'tag', '-a', 'v2', '-m', f'released for {FAKE_EMAIL}')
+    _git(repo, 'tag', 'v3')
+    for cmd in ('git push origin v2', 'git push --tags', 'git push origin refs/tags/v2'):
+        assert '<tag v2 message>' in _reason(_run_hook(cmd, repo)), cmd
+    assert _run_hook('git push origin v3', repo) == {}
+
+
+def test_hook_scans_files_gist_and_release_send(repo):
+    (repo / 'notes.md').write_text(f'{FAKE_EMAIL}\n')
+    (repo / 'clean.md').write_text('fine\n')
+    for cmd in (
+        'gh release create v1 notes.md',
+        'gh release create v1 clean.md "notes.md#Notes"',
+        'gh release upload v1 notes.md',
+        'gh gist create clean.md notes.md',
+        'gh gist edit 1 -a notes.md',
+        'gh gist create < notes.md',
+    ):
+        assert 'notes.md:1: email' in _reason(_run_hook(cmd, repo)), cmd
+    for cmd in ('cat notes.md | gh gist create', 'gh release upload v1 "$F"', 'gh gist create ~"$X"'):
+        assert 'could not run' in _reason(_run_hook(cmd, repo)), cmd
+    assert _run_hook('gh release create v1 clean.md --notes fine', repo) == {}
+
+
+def test_hook_scans_what_gh_pushes(repo):
+    _commit(repo, 'a.txt', f'{FAKE_PHONE}\n')
+    for cmd in ('gh repo create o/r --source . --push --public', 'gh -R o/r pr create --title t --body ok',
+                'gh --repo=o/r pr create --title t --body ok'):  # fmt: skip
+        assert 'a.txt:1: phone' in _reason(_run_hook(cmd, repo)), cmd
+    assert _run_hook('gh repo create o/r --source . --public', repo) == {}
+
+
+def test_hook_reads_gh_flags_by_their_real_shape(repo):
+    for cmd in (
+        'gh api repos/o/r/issues/1/comments -fbody="$X"',
+        'gh api repos/o/r/issues/1/comments --raw-field=body="$X"',
+        'gh api graphql -f query=\'mutation { x }\' -f body="$X"',
+    ):
+        assert 'could not run' in _reason(_run_hook(cmd, repo)), cmd
+    for cmd in (
+        'gh pr merge --squash "$PR"',
+        'gh pr comment --edit-last "$PR" --body fine',
+        'gh api -X GET repos/o/r/issues -f state="$STATE"',
+        'gh api --method=GET search/issues -f q="$Q"',
+        'gh api graphql -f query=\'query { viewer { login } }\' -F owner="$OWNER"',
+    ):
+        assert _run_hook(cmd, repo) == {}, cmd
+
+
+def test_hook_caps_nesting(repo):
+    deep = 'x'
+    for _ in range(12):
+        deep = f'$(echo {deep})'
+    assert 'could not run' in _reason(_run_hook(f'gh pr comment 1 --body "{deep}"', repo))
+
+
+def test_hook_refuses_bad_tool_input(repo):
+    for tool_input in ('git push', {'command': ['git', 'push']}):
+        payload = json.dumps({'tool_name': 'Bash', 'tool_input': tool_input, 'cwd': str(repo)})
+        r = subprocess.run([HOOK_PYTHON, HOOK], input=payload, capture_output=True, text=True, check=False)
+        assert json.loads(r.stdout)['hookSpecificOutput']['permissionDecision'] == 'deny', tool_input
+
+
+def test_hook_leaves_unterminated_git_text_alone(repo):
+    for cmd in ("echo 'unterminated git push", 'cat <<EOF\ngit push\n', 'echo "git commit -m x'):
+        assert _run_hook(cmd, repo) == {}, cmd
+
+
+def test_hook_skips_the_import_for_other_commands(tmp_path):
+    lone = tmp_path / 'lone'
+    lone.mkdir()
+    (lone / 'pii_guard_hook.py').write_text(HOOK.read_text())  # no pii_scan.py next to it
+    payload = json.dumps({'tool_name': 'Bash', 'tool_input': {'command': 'ls -la'}, 'cwd': str(tmp_path)})
+    r = subprocess.run(
+        [HOOK_PYTHON, lone / 'pii_guard_hook.py'], input=payload, capture_output=True, text=True, check=False
+    )
+    assert r.stdout == ''
