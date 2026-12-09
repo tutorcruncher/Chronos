@@ -199,7 +199,10 @@ def task_send_webhooks(payload: str, url_extension: str = None):
 def job_dispatcher_task(cycle_delay=1, idle_delay=1):
     pass
 
-celery_app.conf.update(task_routes={'job_dispatcher': {'queue': 'dispatcher'}})
+celery_app.conf.update(task_serializer='json', accept_content=['json'], task_routes={'job_dispatcher': {'queue': 'dispatcher'}})
+
+def start():
+    job_dispatcher_task.apply_async(countdown=60)
 """
 QUEUE = """
 BRANCH_KEY_TEMPLATE = 'jobs:branch:{}'
@@ -211,6 +214,8 @@ class JobQueue:
 
 class JobPayload(BaseModel):
     task_name: str
+    branch_id: int
+    trace_context: dict[str, str] | None = None
     kwargs: dict = Field(default_factory=dict)
 """
 
@@ -246,6 +251,15 @@ def test_celery_compat_passes_compatible_changes():
         (WORKER, QUEUE.replace("llen('celery')", "llen('webhooks')"), 'the queue queue.py measures changed'),
         (WORKER.replace('update(', "update(task_default_queue='webhooks', "), QUEUE, 'task_default_queue changed'),
         (WORKER + "celery_app.conf.task_queues = (Queue('x'),)\n", QUEUE, 'task_queues changed'),
+        (WORKER, QUEUE + '    provider: str = ...\n', "gained field 'provider'"),
+        (WORKER, QUEUE.replace('branch_id: int', 'branch_id: str'), "field 'branch_id' changed type"),
+        (WORKER, QUEUE.replace('dict[str, str] | None = None', 'dict[str, str]'), "field 'trace_context' changed type"),
+        (WORKER.replace('@celery_app.task\n', "@celery_app.task(queue='webhooks')\n"), QUEUE, 'a queue= keyword'),
+        (WORKER.replace('countdown=60)', "countdown=60, queue='x')"), QUEUE, 'a queue= keyword'),
+        (WORKER + "celery_app.conf['task_default_queue'] = 'x'\n", QUEUE, 'task_default_queue changed'),
+        (WORKER + "celery_app.conf.update({'task_default_queue': 'x'})\n", QUEUE, 'task_default_queue changed'),
+        (WORKER.replace("accept_content=['json']", "accept_content=['msgpack']"), QUEUE, 'ContentDisallowed'),
+        (WORKER.replace("task_serializer='json'", "task_serializer='pickle'"), QUEUE, 'task_serializer changed'),
     ],
 )
 def test_celery_compat_flags_breaking_changes(worker, queue, expected):

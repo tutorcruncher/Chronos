@@ -10,6 +10,7 @@ the scanner's own diff never contains a literal that looks like customer data.
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -265,9 +266,16 @@ HOOK = Path(__file__).parent / 'pii_guard_hook.py'
 HOOK_PYTHON = os.environ.get('HOOK_PYTHON', sys.executable)
 
 
-def _run_hook(command: str, cwd: Path) -> dict:
+def _run_hook(command: str, cwd: Path, env: dict | None = None) -> dict:
     payload = json.dumps({'tool_name': 'Bash', 'tool_input': {'command': command}, 'cwd': str(cwd)})
-    r = subprocess.run([HOOK_PYTHON, HOOK], input=payload, capture_output=True, text=True, check=False)
+    r = subprocess.run(
+        [HOOK_PYTHON, HOOK],
+        input=payload,
+        capture_output=True,
+        text=True,
+        check=False,
+        env={**os.environ, **(env or {})},
+    )
     assert r.returncode == 0, r.stderr
     return json.loads(r.stdout) if r.stdout.strip() else {}
 
@@ -730,7 +738,7 @@ def test_hook_tracks_files_written_earlier_in_the_line(repo):
     assert _run_hook('echo fine > b.md && gh pr comment 1 --body-file b.md', repo) == {}
     for cmd in ('curl -s localhost > b.md && gh pr comment 1 --body-file b.md',
                 'git log -1 --format=%B > m.txt && git commit -F m.txt'):  # fmt: skip
-        assert 'written earlier' in _reason(_run_hook(cmd, repo)), cmd
+        assert 'could not run' in _reason(_run_hook(cmd, repo)), cmd
 
 
 def test_hook_scans_a_repository_with_no_commits_yet(tmp_path):
@@ -748,10 +756,14 @@ def test_hook_allows_a_repository_the_line_creates(repo):
 
 def test_hook_scans_binary_looking_text_and_skips_images(repo):
     (repo / 'nul.txt').write_bytes(b'\x00' + f'contact {FAKE_EMAIL}\n'.encode())
-    (repo / 'shot.png').write_bytes(b'\x89PNG\r\n\x1a\n' + f'{FAKE_EMAIL}\n'.encode())
-    _git(repo, 'add', 'nul.txt', 'shot.png')
+    (repo / 'shot.png').write_bytes(b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR' + f'{FAKE_EMAIL}\n'.encode())
+    (repo / 'notes.png').write_text(f'{FAKE_EMAIL}\n')  # text named as an image is still text
+    (repo / 'wide.txt').write_bytes(f'contact {FAKE_EMAIL}\n'.encode('utf-16'))
+    _git(repo, 'add', 'nul.txt', 'shot.png', 'notes.png', 'wide.txt')
     reason = _reason(_run_hook('git commit -m msg', repo))
     assert 'nul.txt:1: email' in reason
+    assert 'notes.png:1: email' in reason
+    assert 'wide.txt:1: email' in reason
     assert 'shot.png' not in reason
 
 
@@ -843,3 +855,229 @@ def test_hook_skips_the_import_for_other_commands(tmp_path):
         [HOOK_PYTHON, lone / 'pii_guard_hook.py'], input=payload, capture_output=True, text=True, check=False
     )
     assert r.stdout == ''
+
+
+# --- round 3: state changes, gh tables, writes, recognition ----------------------------------------------------
+
+
+@pytest.fixture
+def leak(repo):
+    (repo / 'leak.md').write_text(f'contact {FAKE_EMAIL}\n')
+    _git(repo, 'checkout', '-qb', 'leaky')
+    _commit(repo, 'l.txt', f'{FAKE_PHONE}\n')
+    _git(repo, 'checkout', '-q', 'master')
+    return repo
+
+
+def test_hook_refuses_a_write_after_a_command_that_changes_its_input(leak):
+    for cmd in (
+        'git checkout leaky && git push',
+        'git switch leaky && git push',
+        'git merge -q leaky && git push',
+        'git cherry-pick leaky && git push',
+        'git rebase leaky && git push',
+        'git reset --hard leaky && git push',
+        'git branch -f master leaky && git push origin master',
+        'git pull && git push',
+        'cat leak.md > a.txt && git add a.txt && git commit -m x',
+        'make format && git commit -am x',
+        'bash scripts/bump.sh && git push',
+        'gh pr checkout 1 && git push',
+        'git update-index --add a.txt && git commit -m x',
+        'sed -i "" s/a/b/ a.txt && git commit -am x',
+    ):
+        out = _run_hook(cmd, leak)
+        assert 'could not run' in _reason(out), cmd
+        assert 'separate Bash calls' in _reason(out), cmd
+
+
+def test_hook_allows_reads_and_branches_at_head_before_a_write(leak):
+    for cmd in (
+        'git status && git diff && git log -1 && git push',
+        'git checkout -b feat && git push -u origin feat',
+        'git switch -c feat && git push -u origin feat',
+        'git branch feat && git push origin feat',
+        'git tag v9 && git push origin v9',
+        'cd . && pwd && ls && git push -u origin master',
+        "cat > /tmp/msg-hook-test.txt <<'EOF'\nclean message\nEOF\ngit commit --allow-empty -F /tmp/msg-hook-test.txt",
+        'git commit --allow-empty -m x 2>/dev/null && git push',
+        'git push --repo=origin',
+    ):
+        assert _run_hook(cmd, leak) == {}, cmd
+
+
+def test_hook_reads_each_gh_subcommand_by_its_own_flags(leak):
+    for cmd in (
+        'gh pr review 150 --comment --body-file leak.md',
+        'gh pr review 150 -c -F leak.md',
+        'gh pr review 150 -r -b "$(cat leak.md)"',
+        'gh pr merge 150 -m -F leak.md',
+        'gh pr comment 1 --attach leak.md',
+        'gh pr create --title t --body ok --template leak.md',
+        'gh issue create --title t --recover leak.md',
+        'gh gist edit 1 leak.md',
+        'gh api -X GET -X POST repos/o/r/issues/1/comments -F body=@leak.md',
+        'gh api graphql -F query=@leak.md',
+        'gh api graphql --input leak.md',
+        'gh api graphql -f query="$(cat leak.md)"',
+        'gh pc 150 --body-file leak.md',  # not a command this gh knows: every existing file is sent
+    ):
+        assert 'leak.md:1: email' in _reason(_run_hook(cmd, leak)), cmd
+    for cmd in (
+        'gh pr create --help',
+        'gh pr review --help',
+        'gh api graphql -f query="query { viewer { login } }" -F owner="$OWNER"',
+        'gh pr create --title t --body ok --head "$BRANCH" --base master --label "$LABEL" --repo o/r',
+    ):
+        assert _run_hook(cmd, leak) == {}, cmd
+    assert _run_hook('gh pr review 150 --approve --body ok', leak) == {}
+    shot = leak / 'rec.mp4'
+    shot.write_bytes(b'\x00\x00\x00\x18ftypmp42' + f'{FAKE_EMAIL}'.encode())
+    assert _run_hook(f'gh pr comment 1 --attach {shot}', leak) == {}
+
+
+def test_hook_expands_gh_aliases(leak, tmp_path):
+    config = tmp_path / 'gh-config'
+    config.mkdir()
+    env = {'GH_CONFIG_DIR': str(config)}
+    subprocess.run(
+        ['gh', 'alias', 'set', 'pc', 'pr comment'], env={**os.environ, **env}, check=True, capture_output=True
+    )
+    subprocess.run(
+        ['gh', 'alias', 'set', '--shell', 'sp', 'git push'], env={**os.environ, **env}, check=True, capture_output=True
+    )
+    assert 'leak.md:1: email' in _reason(_run_hook('gh pc 1 --body "$(cat leak.md)"', leak, env))
+    _git(leak, 'checkout', '-q', 'leaky')
+    assert 'l.txt:1: phone' in _reason(_run_hook('gh sp', leak, env))
+
+
+def test_hook_refuses_files_written_out_of_sight(leak):
+    for cmd in (
+        'cat <<< "$(cat leak.md)" > nb.md && gh pr comment 1 --body-file nb.md',
+        "cat <<'EOF' < leak.md > nb.md\nEOF\ngh pr comment 1 --body-file nb.md",
+        'printf "%s" "$X" > nb.md && gh pr comment 1 --body-file nb.md',
+        'echo -e "a\\x40b" > nb.md && gh pr comment 1 --body-file nb.md',
+        'cp leak.md nb.md && gh pr comment 1 --body-file nb.md',
+        'mv leak.md nb.md && gh pr comment 1 --body-file nb.md',
+        'cat leak.md | tee nb.md && gh pr comment 1 --body-file nb.md',
+        '{ cat leak.md; } > nb.md && gh pr comment 1 --body-file nb.md',
+        '( cat leak.md ) > nb.md && gh pr comment 1 --body-file nb.md',
+        "cat <<'EOF' >> leak.md\nmore\nEOF\ngh pr comment 1 --body-file leak.md",
+    ):
+        assert _decision(_run_hook(cmd, leak)) == 'deny', cmd
+    for cmd in (
+        "cat > nb.md <<'EOF'\nfine\nEOF\ngh pr comment 1 --body-file nb.md",
+        'echo fine > nb.md && gh pr comment 1 -F nb.md',
+    ):
+        assert _run_hook(cmd, leak) == {}, cmd
+
+
+def test_hook_resolves_names_and_directories_like_the_shell(staged_pii, tmp_path):
+    repo = staged_pii
+    for cmd in (
+        'GIT=git; $GIT commit -m x',
+        '$(which git) commit -m x',
+        '"$(command -v git)" commit -m x',
+        'env -S "git commit -m x"',
+        'g\\it commit -m x',
+        "'g'it commit -m x",
+        "gi''t commit -m x",
+        'g\\\nit commit -m x',
+        "$'\\x67it' commit -m x",
+        "$'\\147it' commit -m x",
+        'echo "$(case a in a) :;; esac; git commit -m x)"',
+        'timeout 60 bash -c "git commit -m x"',
+        'env sh -c "git commit -m x"',
+        'nohup bash -c "git commit -m x"',
+        'sudo -u me sh -c "git commit -m x"',
+        'command bash -c "git commit -m x"',
+        "timeout 60 bash <<'EOF'\ngit commit -m x\nEOF",
+        'fish -c "git commit -m x"',
+        'git stage a.txt && git commit -m x',
+        'bash -c "cd /" && git commit -m x',
+        'cd / | cat && git commit -m x',
+    ):
+        assert 'a.txt:1: email' in _reason(_run_hook(cmd, repo)), cmd
+    other = tmp_path / 'other'
+    subprocess.run(['git', 'init', '-q', other], check=True)
+    (other / 'o.txt').write_text(f'{FAKE_PHONE}\n')
+    _git(other, 'add', 'o.txt')
+    assert 'o.txt:1: phone' in _reason(_run_hook(f'cd {other} && git -C "$PWD" commit -m x', repo))
+    for cmd in (
+        '$NOT_SET commit -m x && git status',
+        'echo a.txt | /usr/bin/xargs git add && git commit -m x',
+        'xargs sh -c "git commit -m x"',
+        'find . -name a.txt -exec git add {} + && git commit -m x',
+        'git -c alias.p=commit p -m x',
+        'git -c remote.origin.push=refs/heads/x push',
+        'GIT_CONFIG_COUNT=1 git commit -m x',
+        'for TERM in x; do gh pr comment 1 --body "$TERM"; done',
+        'B=fine; B+="$(cat a.txt)"; gh pr comment 1 --body "$B"',
+        'read B < a.txt; gh pr comment 1 --body "$B"',
+        'printf -v B x; gh pr comment 1 --body "$B"',
+    ):
+        assert 'could not run' in _reason(_run_hook(cmd, repo)), cmd
+
+
+def test_hook_push_refspecs_and_tags(leak):
+    _git(leak, 'checkout', '-q', 'leaky')
+    _git(leak, 'branch', '-q', '-f', 'master', 'leaky')
+    _git(leak, 'checkout', '-q', 'master')
+    for cmd in ('git push origin :', 'git push origin +:', 'git push --mirror', 'git push -u origin master'):
+        assert 'l.txt:1: phone' in _reason(_run_hook(cmd, leak)), cmd
+    assert 'does not exist yet' in _reason(_run_hook('git push origin nothing-here', leak))
+
+
+def test_hook_skips_tag_messages_the_remote_already_has(repo):
+    _git(repo, 'tag', '-a', 'v1', '-m', f'old note {FAKE_EMAIL}')
+    subprocess.run(['git', '-C', repo, 'push', '-q', 'origin', 'v1'], check=True)
+    assert _run_hook('git push --tags', repo) == {}
+    _git(repo, 'tag', '-a', 'v2', '-m', f'new note {FAKE_EMAIL}')
+    assert '<tag v2 message>' in _reason(_run_hook('git push --tags', repo))
+
+
+def test_hook_scans_gh_repo_and_pr_with_repo_flag_anywhere(leak):
+    _git(leak, 'checkout', '-q', 'leaky')
+    for cmd in ('gh pr -R o/r create --title t --body ok', 'gh pr create -R o/r --title t --body ok'):
+        assert 'l.txt:1: phone' in _reason(_run_hook(cmd, leak)), cmd
+
+
+def test_hook_caps_subshell_depth_quickly(repo):
+    import time
+
+    start = time.monotonic()
+    out = _run_hook('(' * 4000 + 'git status' + ')' * 4000, repo)
+    assert 'could not run' in _reason(out)
+    assert time.monotonic() - start < 5
+
+
+def test_hook_ignores_other_tools_and_blocks_a_crash(repo, tmp_path):
+    payload = json.dumps({'tool_name': 'Read', 'tool_input': {'file_path': 'x'}, 'cwd': str(repo)})
+    r = subprocess.run([HOOK_PYTHON, HOOK], input=payload, capture_output=True, text=True, check=False)
+    assert r.stdout == ''
+    payload = json.dumps({'tool_name': 'Bash', 'tool_input': {'command': 'git push'}, 'cwd': str(tmp_path / 'gone')})
+    r = subprocess.run([HOOK_PYTHON, HOOK], input=payload, capture_output=True, text=True, check=False)
+    assert json.loads(r.stdout)['hookSpecificOutput']['permissionDecision'] == 'deny'
+
+
+def test_gh_flag_tables_match_the_installed_gh():
+    if shutil.which('gh') is None:
+        pytest.skip('gh is not installed')
+    r = subprocess.run(
+        [sys.executable, Path(__file__).parent / 'gh_flags.py', '--check'], capture_output=True, text=True, check=False
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_hook_settings_block_on_a_timeout_or_crash():
+    settings = json.loads((Path(__file__).parents[1] / 'settings.json').read_text())
+    (hook,) = settings['hooks']['PreToolUse'][0]['hooks']
+    assert hook['onFailure'] == 'block'
+
+
+def test_hook_follows_an_alias_chain_and_shell_aliases(staged_pii):
+    _git(staged_pii, 'config', 'alias.c1', 'c2 -q')
+    _git(staged_pii, 'config', 'alias.c2', 'commit')
+    _git(staged_pii, 'config', 'alias.sc', '!git commit')
+    for cmd in ('git c1 -m x', 'git sc -m x'):
+        assert 'a.txt:1: email' in _reason(_run_hook(cmd, staged_pii)), cmd

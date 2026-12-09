@@ -202,9 +202,11 @@ under `.claude/` (review reports, investigations, plans, UAT runs, worktrees, `s
     real endpoint. Publishes screenshots to the PR, or stays local with no PR.
 - **Tools** (`.claude/tools/`, standard library only): `post_pr_review.py` (one review with inline comments,
   `CLAUDE SAYS:` prefix, dry-run first), `pr_review_stamp.py` (reviewed-commit stamp in the PR body), `pii_scan.py`
-  and `pii_guard_hook.py` (below). `uv run pytest .claude/tools` tests the scanner, the hook (also
-  under the system `python3` with `HOOK_PYTHON=/usr/bin/python3`), the review poster, the stamp and `celery_compat.py`.
-  CI does not run it, because `testpaths` is `tests`.
+  and the hook (below): `pii_guard_hook.py` (entry point), `pii_guard.py` (shell parser and scan) and `gh_flags.json`
+  (gh's options per subcommand, rebuilt by `gh_flags.py` after a gh upgrade). `uv run pytest .claude/tools` tests the
+  scanner, the hook (also under the system `python3` with `HOOK_PYTHON=/usr/bin/python3`), the review poster, the
+  stamp, the gh tables against the installed gh, and `celery_compat.py`. CI does not run it, because `testpaths` is
+  `tests`.
 
 **Deploy questions.** Every plan answers each with yes or no, plus the detail:
 
@@ -242,8 +244,12 @@ restates this rule.
 command as the shell will, and finds git and gh wherever they run: after a wrapper or reserved word, inside `$(...)`,
 `eval` or `bash -c`. It scans what `git commit` will commit (the staged diff, plus the working tree for `-a` or a
 pathspec) and its message, every commit and annotated tag a `git push` sends (each pushed ref, not only the current
-branch), and the command text and files before any `gh` command that is not read-only. It blocks on a hit, when the
-scan cannot run, and when text, a path or a directory comes from a variable or command it cannot see. `post_pr_review.py` scans the exact review it sends, and `/full-review` treats a hit as a BLOCKER. The
+branch), and the command text and files before any `gh` command that is not read-only. It reads all of that before
+the command runs, so it refuses an add, commit, push or file-reading gh write that follows a command which may change
+them (a checkout, a merge, a script, a file write whose text is not in the command): run those as separate Bash
+calls. It blocks on a hit, when the scan cannot run, when it crashes or times out (`onFailure: block`), and when text,
+a path, a directory or a command name comes from something it cannot see. `post_pr_review.py` scans the exact review
+it sends, and `/full-review` treats a hit as a BLOCKER. The
 scan recognises addresses, phone-number shapes, key shapes, hosting hostnames, URLs whose host is not a placeholder,
 local or allowlisted host, and `api_key`-shaped values, plus literal terms from an optional gitignored
 `.claude/pii-denylist.txt`. It cannot recognise a customer name on its own, so the written rule still applies in full.

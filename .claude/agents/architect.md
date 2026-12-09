@@ -76,7 +76,12 @@ per-branch Redis lists (`chronos/tasks/queue.py`) reach the new dispatcher.
   release, or say in the PR body why nothing is queued under it.
 - A removed parameter, or a new parameter with no default, breaks queued calls. Retries
   (`task_retry_single_webhook`) are queued with a countdown of up to 1,000 s, so they always cross a
-  deploy; their positional `args=[endpoint_id, payload]` must stay accepted.
+  deploy; their positional `args=[endpoint_id, payload]` must stay accepted. A worker holds a waiting
+  retry unacked until its countdown ends. Stopped with SIGTERM, it puts the retry back on the queue.
+  Killed, it leaves the retry for kombu to restore after `visibility_timeout` (3,600 s by default). So
+  that timeout must stay above the longest countdown (1,000 s): below it, kombu restores a retry that
+  a live worker still holds, and the retry runs twice. A change to `broker_transport_options` needs
+  that statement in the PR body.
 - `JobPayload` fields and the kwargs `dispatch_branch_task` stores (`payload`, `url_extension`) must
   stay readable by the new dispatcher. `dispatch_cycle` acks and drops a job whose task name is
   unknown or whose payload no longer validates: that is a lost webhook, so a change that causes it
@@ -89,9 +94,13 @@ per-branch Redis lists (`chronos/tasks/queue.py`) reach the new dispatcher.
 - The Redis key names (`BRANCH_KEY_TEMPLATE`, `ACTIVE_BRANCHES_KEY`, `CURSOR_KEY` in
   `chronos/tasks/queue.py`) and the queue names must not change: `dispatcher` (`task_routes` in
   `chronos/worker.py`) and `celery` (Celery's default queue, which `get_celery_queue_length` in
-  `chronos/tasks/queue.py` measures). A `task_default_queue` or `task_queues` setting renames them too.
-  A change strands the jobs already queued under the old names, and backpressure reads an empty list.
-- Task arguments are JSON (`task_serializer='json'`): no datetimes, models or bytes.
+  `chronos/tasks/queue.py` measures). A `task_default_queue` or `task_queues` setting, or a `queue=`
+  on a `.task(...)` decorator or an `apply_async` call, moves tasks too. So does a key built inline
+  while the constants stay. A change strands the jobs already queued under the old names, and
+  backpressure reads an empty list.
+- Task arguments are JSON (`task_serializer='json'`, `accept_content=['json']`): no datetimes, models
+  or bytes. A change to either setting makes workers refuse the tasks already queued
+  (`ContentDisallowed`).
 - The PR body must say how old and new code coexist for any of these changes.
 
 ### 3. Caller contract change
@@ -139,21 +148,26 @@ Any change needs an "Outbound webhooks" statement in the PR body. Missing: BLOCK
   the provider. Adding the provider renames the key, so it also needs a migration of the jobs
   already queued under the old keys (see check 2).
 - The new dispatcher worker starts its loop by sending `job_dispatcher_task` with `countdown=60` to
-  the `dispatcher` queue (`chronos/tasks/worker_startup.py`). The old dispatcher worker still consumes
-  that queue during a deploy, so two things can happen:
-  - The loops overlap. On a live deploy the old loop kept dispatching for about 2 minutes after the
-    new one started.
-  - The old worker takes the start message. Its own loop task was acked at start (`acks_late=False`),
-    so prefetch lets it take one more message, which it holds unacked and never runs. In a local run
-    of two dispatcher workers with the `Procfile` flags, the running worker took the new worker's
-    message, and after it was killed no loop ran. kombu restores an unacked message only after
-    `visibility_timeout` (3,600 s by default; `chronos/worker.py` sets no `broker_transport_options`).
-    This was not seen on the live deploy above.
+  the `dispatcher` queue (`chronos/tasks/worker_startup.py`). Two facts decide what happens next:
+  whether the old dispatcher worker still consumes that queue when the new one is ready, and whether
+  SIGTERM reaches the old worker's pool process or only its main process. Local runs of two
+  dispatcher workers with the `Procfile` flags gave four results:
+
+  | Old worker when the new one is ready | SIGTERM reaches | Result |
+  |---|---|---|
+  | Still consuming | Main process only | The old worker takes the start message and holds it unacked (its own loop task was acked at start, `acks_late=False`, so prefetch has room). After it is killed no loop runs until kombu restores the message after `visibility_timeout` (3,600 s by default; `chronos/worker.py` sets no `broker_transport_options`). `check_job_wait` runs inside the loop, so nothing alerts meanwhile. |
+  | Still consuming | Main and pool process | The old worker takes the message, puts it back as it exits, and the new loop starts within 1 s. |
+  | Already stopping | Main process only | The new worker takes its own message. Both loops run until the old worker is killed. |
+  | Already stopping | Main and pool process | The old loop stops within 5 s. No loop runs for about 65 s. |
+
+  The one live deploy in the logs gave the third result: the old loop kept dispatching for about 2
+  minutes after the new one started.
 
   `dispatch_cycle` peeks a branch's head job (`job_queue.peek`), sends it (`task.apply_async`), then
   acks it (`job_queue.ack`), with no lock. The ack pops whatever job is at the head (`LPOP` in
   `JobQueue._ACK_SCRIPT`). So two loops can send the same job twice, and the second ack can then
-  drop the next job unsent. A change to the start countdown, to the dispatcher's concurrency
+  drop the next job unsent. In a local run of two loops over 3,000 jobs in 3 branch lists, 817 jobs
+  were sent twice and 814 never. A change to the start countdown, to the dispatcher's concurrency
   (`-c 1` in `Procfile`), to the loop task's `acks_late`, to `worker_prefetch_multiplier`, to
   `broker_transport_options` or to the peek, send, ack order needs a statement in the PR body on how
   the old and new loops behave.

@@ -153,7 +153,9 @@ DIFF_PLAIN = [
     '--src-prefix=a/',
     '--dst-prefix=b/',
 ]
-# Images are read by a person before they are published (/pr-uat); as text they are noise
+# Images are read by a person before they are published (/pr-uat); as text they are noise. A file is
+# skipped only when it is named as an image and its content is binary (holds a NUL byte), so a text file
+# named notes.png is still scanned.
 IMAGE_PATH_RE = re.compile(r'(?i)\.(?:png|jpe?g|gif|webp|ico)$')
 DEFAULT_DENYLIST = Path('.claude') / 'pii-denylist.txt'
 
@@ -342,10 +344,18 @@ def diff_lines(diff: str) -> Iterator[tuple[str, int, str, str]]:
 
 def scan_diff(diff: str, denylist: list[str] | None = None) -> list[Hit]:
     """Scan only the added lines of a diff, reporting new-file line numbers."""
-    hits = []
+    added: dict[str, list[tuple[int, str]]] = {}
     for path, n, kind, text in diff_lines(diff):
-        if kind == '+' and not IMAGE_PATH_RE.search(path):
-            hits.extend(Hit(path, n, rule, detail) for rule, detail in scan_line(text, denylist))
+        if kind == '+':
+            added.setdefault(path, []).append((n, text))
+    hits = []
+    for path, lines in added.items():
+        binary = any('\x00' in text for _, text in lines)
+        if binary and IMAGE_PATH_RE.search(path):
+            continue
+        for n, text in lines:
+            # UTF-16 text shows NUL between its characters; without them it reads as ASCII
+            hits.extend(Hit(path, n, rule, detail) for rule, detail in scan_line(text.replace('\x00', ''), denylist))
     return hits
 
 

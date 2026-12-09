@@ -11,18 +11,23 @@ Compares, between the two revisions:
   `name=` or Celery's default `<module>.<function>`;
 - the fields of `JobPayload` in `chronos/tasks/queue.py`, which the dispatcher reads back from Redis;
 - the Redis key constants in `chronos/tasks/queue.py` (`*_KEY`, `*_TEMPLATE`), under which queued jobs sit;
-- the queue settings (`task_routes`, `task_default_queue`, `task_queues`) wherever `chronos/` sets them, and
-  the queue names `chronos/tasks/queue.py` reads with `llen` (`celery` is Celery's default queue).
+- the queue and format settings (`task_routes`, `task_default_queue`, `task_queues`, `task_serializer`,
+  `accept_content`) wherever `chronos/` sets them: as a keyword, an attribute, a `conf[...]` subscript or a
+  dict key; every `queue=` keyword (on a `.task(...)` decorator or an `apply_async` call); and the queue
+  names `chronos/tasks/queue.py` reads with `llen` (`celery` is Celery's default queue).
 
 Fails (exit 1) when a task name disappears (removed, renamed or moved module), when a task loses a
 parameter, when a task gains a parameter with no default or a parameter loses its default, when a
 positional parameter moves (queued calls such as the retries pass `args=[...]` by position), when
-`JobPayload` loses a field or gains one with no default (`Field(...)` and `Field(default=...)` count as no
-default), when a Redis key changes or a new one appears (code may move to it and strand the jobs under the
-old one), or when a queue setting or a measured queue name changes. Exit 2 when git cannot read a revision. Standard library only.
+`JobPayload` loses a field, gains one with no default (`...`, `Field(...)` and `Field(default=...)` count as
+no default) or changes a field's type (jobs in Redis carry every field, so a value the old type allowed may
+fail), when a Redis key changes or a new one appears (code may move to it and strand the jobs under the old
+one), or when a queue or format setting, a `queue=` keyword or a measured queue name changes. Exit 2 when
+git cannot read a revision. Standard library only.
 
 It checks old work reaching new code. New work reaching old code (a new task, or a new optional parameter
-an old worker does not know) is the deploy question the architect answers; this gate cannot see it.
+an old worker does not know) is the deploy question the architect answers; this gate cannot see it. Nor can
+it see a Redis key built inline (`f'jobs:{x}'`) while the constants stay the same: the architect checks that.
 """
 
 from __future__ import annotations
@@ -83,7 +88,7 @@ def tasks(sources: dict[str, str]) -> dict[str, tuple[list[str], list[str], set[
 
 def _has_default(value: ast.expr | None) -> bool:
     """A pydantic field default: anything but nothing, `Field()` or `Field(...)` without default/default_factory."""
-    if value is None:
+    if value is None or (isinstance(value, ast.Constant) and value.value is ...):
         return False
     if isinstance(value, ast.Call) and getattr(value.func, 'id', getattr(value.func, 'attr', None)) == 'Field':
         given = [k.value for k in value.keywords if k.arg in ('default', 'default_factory')] + value.args[:1]
@@ -91,12 +96,12 @@ def _has_default(value: ast.expr | None) -> bool:
     return True
 
 
-def job_payload_fields(sources: dict[str, str]) -> dict[str, bool]:
-    """Field name -> has a default, for `class JobPayload`."""
+def job_payload_fields(sources: dict[str, str]) -> dict[str, tuple[str, bool]]:
+    """Field name -> (its type annotation, whether it has a default), for `class JobPayload`."""
     for node in ast.walk(ast.parse(sources.get(QUEUE_PATH, ''))):
         if isinstance(node, ast.ClassDef) and node.name == 'JobPayload':
             return {
-                s.target.id: _has_default(s.value)
+                s.target.id: (ast.dump(s.annotation), _has_default(s.value))
                 for s in node.body
                 if isinstance(s, ast.AnnAssign) and isinstance(s.target, ast.Name)
             }
@@ -114,24 +119,43 @@ def redis_keys(sources: dict[str, str]) -> dict[str, str]:
     return keys
 
 
-QUEUE_SETTINGS = ('task_routes', 'task_default_queue', 'task_queues')
+QUEUE_SETTINGS = ('task_routes', 'task_default_queue', 'task_queues', 'task_serializer', 'accept_content', 'queue')
+
+
+def _setting_name(target: ast.expr) -> str | None:
+    """`conf.task_routes` or `conf['task_routes']` -> 'task_routes'."""
+    if isinstance(target, ast.Attribute):
+        return target.attr
+    if isinstance(target, ast.Subscript) and isinstance(target.slice, ast.Constant):
+        return target.slice.value
+    return None
 
 
 def queue_settings(sources: dict[str, str]) -> dict[str, str]:
-    """Each queue setting under chronos/, as a keyword (`task_routes=...`) or an assignment
-    (`conf.task_default_queue = ...`), mapped to its value's AST dump; plus the queue names queue.py measures."""
-    found: dict[str, str] = {}
+    """Each queue or format setting under chronos/, mapped to the AST dumps of every value it is given: as a
+    keyword (`task_routes=...`, `queue='x'`), an assignment (`conf.task_default_queue = ...`,
+    `conf['task_default_queue'] = ...`) or a dict key (`conf.update({'task_serializer': ...})`). Plus the
+    queue names queue.py measures."""
+    found: dict[str, list[str]] = {}
+
+    def add(name: object, value: ast.expr) -> None:
+        if name in QUEUE_SETTINGS:
+            found.setdefault(name, []).append(ast.dump(value))
+
     for path, src in sorted(sources.items()):
         for node in ast.walk(ast.parse(src)):
-            if isinstance(node, ast.keyword) and node.arg in QUEUE_SETTINGS:
-                found[node.arg] = ast.dump(node.value)
+            if isinstance(node, ast.keyword):
+                add(node.arg, node.value)
             elif isinstance(node, ast.Assign):
                 for t in node.targets:
-                    if isinstance(t, ast.Attribute) and t.attr in QUEUE_SETTINGS:
-                        found[t.attr] = ast.dump(node.value)
+                    add(_setting_name(t), node.value)
+            elif isinstance(node, ast.Dict):
+                for k, v in zip(node.keys, node.values):
+                    if isinstance(k, ast.Constant) and k.value != 'queue':  # a route's 'queue' sits in task_routes
+                        add(k.value, v)
             elif path == QUEUE_PATH and isinstance(node, ast.Call) and getattr(node.func, 'attr', None) == 'llen':
-                found['llen'] = found.get('llen', '') + ''.join(ast.dump(a) for a in node.args)
-    return found
+                found.setdefault('llen', []).extend(ast.dump(a) for a in node.args)
+    return {k: ''.join(sorted(v)) for k, v in found.items()}
 
 
 def compare(old: dict[str, str], new: dict[str, str]) -> list[str]:
@@ -153,10 +177,12 @@ def compare(old: dict[str, str], new: dict[str, str]) -> list[str]:
         for p in sorted((new_required & set(old_params)) - old_required):
             problems.append(f'task {name} parameter {p!r} lost its default: queued calls that omit it fail')
     old_fields, new_fields = job_payload_fields(old), job_payload_fields(new)
-    for f in old_fields:
+    for f, (annotation, _) in old_fields.items():
         if f not in new_fields:
             problems.append(f'JobPayload lost field {f!r}: jobs already in Redis still carry it')
-    for f, has_default in new_fields.items():
+        elif new_fields[f][0] != annotation:
+            problems.append(f'JobPayload field {f!r} changed type: jobs already in Redis may fail validation')
+    for f, (_, has_default) in new_fields.items():
         if f not in old_fields and not has_default:
             problems.append(f'JobPayload gained field {f!r} with no default: jobs already in Redis fail validation')
     old_keys, new_keys = redis_keys(old), redis_keys(new)
@@ -168,8 +194,11 @@ def compare(old: dict[str, str], new: dict[str, str]) -> list[str]:
     old_queues, new_queues = queue_settings(old), queue_settings(new)
     for k in sorted(set(old_queues) | set(new_queues)):
         if old_queues.get(k) != new_queues.get(k):
-            what = 'the queue queue.py measures' if k == 'llen' else k
-            problems.append(f'{what} changed: queued tasks sit on the old queue, which no worker may consume')
+            if k in ('task_serializer', 'accept_content'):
+                problems.append(f'{k} changed: workers may refuse tasks queued in the old format (ContentDisallowed)')
+            else:
+                what = {'llen': 'the queue queue.py measures', 'queue': 'a queue= keyword'}.get(k, k)
+                problems.append(f'{what} changed: queued tasks sit on the old queue, which no worker may consume')
     return problems
 
 

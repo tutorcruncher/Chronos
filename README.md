@@ -53,7 +53,9 @@ DSN from `chronos.settings` (`pg_dsn`, or `test_pg_dsn` when `TESTING`), so you 
 > `alembic stamp` and the revision its tables already match, then run `make migrate` for the rest. A
 > `webhookendpoint` table that still has `branch_id` matches `1cefaa1e870b`; one that already has
 > `provider`, `org_id` and `bobbin_id` matches `d86426f71dca`. `alembic stamp head` would record the
-> Bobbin revision without running it. Fresh databases just use `make migrate`.
+> Bobbin revision without running it. A table that got the Bobbin columns by hand keeps a default on
+> `provider` that the revision drops; `ALTER TABLE webhookendpoint ALTER COLUMN provider DROP DEFAULT`
+> removes it. Fresh databases just use `make migrate`.
 
 # SetUp a new live system
 To set up the Chronos system in render follow these steps:
