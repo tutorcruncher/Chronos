@@ -8,20 +8,24 @@ parses it the way the shell will: quotes (including $'...'), heredocs, `$(...)`,
 `cd`/`pushd` (scoped to their subshell), variables set earlier in the line, `bash -c`, a shell reading a
 heredoc script, `eval`, `env -S`, wrappers (`timeout 60`, `sudo -u x`, `nice -n 5`), git global options,
 the dashed `git-push` form, git and gh aliases (gh's built-in ones too), and gh option tables per
-subcommand (gh_flags.json). It also scans the words as the shell builds them ('a''b', $'\x40', a{b,}). Then pii_scan.py scans what each git
-or gh command is about to publish:
+subcommand (gh_flags.json). It also scans the words as the shell builds them ('a''b', $'\x40', a{b,}, "a@$D"
+with D set earlier in the line). Then pii_scan.py scans what each git or gh command is about to publish:
 
   git commit         the staged diff, the working tree with -a or a pathspec, anything a `git add` in the
                      same line will stage, the command text (which holds any -m message or heredoc) and any
                      message or template file
   git push           the patch, message, and author and committer names of every commit the push sends:
                      the commits reachable from each pushed ref (HEAD with no refspec, every branch with
-                     --all or `:`, every tag with --tags) that no remote-tracking ref already has, root
-                     commits included; a merge commit as its combined diff, so only what the merge itself
-                     changed counts; and annotated tag messages the remote does not have. Author and
-                     committer addresses are checked against the denylist only
+                     --all, --mirror or `:`, every tag with --tags or --follow-tags, push.followTags,
+                     remote.<name>.mirror, remote.<name>.push and push.default=matching are read too)
+                     that no remote-tracking ref already has, root commits included; a merge commit as
+                     its combined diff, so only what the merge itself changed counts; and annotated tag
+                     messages the remote does not have, or that a tag made in the line carries. Author
+                     and committer addresses are checked against the denylist only. A push that only
+                     deletes sends nothing and is not scanned
   gh writes          the command text, every body, notes, input, attach, template or -F file, the files a
-                     `gist create|edit` or `release create|upload` sends, and the commits `gh pr create` or
+                     `gist create|edit` or `release create|upload` sends, the tag message a `release
+                     create --notes-from-tag` uses, and the commits `gh pr create` or
                      `gh repo create --push` may push. A base64 `git/blobs` payload is decoded first. Images
                      and videos are skipped (a person reads every /pr-uat image before upload). Read-only gh
                      commands (view, list, diff, checks, status, --help, a GET or graphql query `gh api`) are
@@ -30,16 +34,21 @@ or gh command is about to publish:
 The hook reads the index, the working tree and refs before the command runs. So an add, commit, push or
 file-reading gh write that comes after a command which may change them (anything outside a short list of
 read-only commands, or a file write whose text is not in the command) is refused: run them as separate calls.
-A branch or tag the line makes counts as HEAD only when it does not exist yet; an annotated tag's message
-is scanned.
+A file whose text the command wrote is trusted only until such a command runs. A branch or tag the line
+makes counts as HEAD only when it does not exist yet; an annotated tag's message is scanned. After a `cd`
+that may not run (after `||`, inside `if` or a loop, or to a directory that does not exist without `&&`),
+the directory counts as unknown.
 
 Text the hook cannot see is refused instead of trusted: stdin that is not a heredoc, a here-string or a
 `< file` redirect; a text flag, file path, `cd` target or command name filled from a variable or command it
 cannot resolve; `xargs` or `find -exec` into a write; a shell reading its script from a pipe; a git or gh
-command handed as text to another program (`trap '...' EXIT`, `python3 -c`, `git rebase -x`); a git
+command handed as text to another program (`trap '...' EXIT`, `git rebase -x`) except to a search
+(`grep`, `sed`, `awk`); an interpreter program (python, node, ruby, perl, php, deno, bun, osascript: `-c`,
+`-e`, a heredoc or a here-string) that starts a process and names git or gh; a git
 subcommand or alias chain it does not know (`git send-pack`); a command name that is a pattern (`gi[t]`);
 and GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE, GIT_CONFIG_*, `--config-env` or `git -c alias.*|remote.*|push.*`
-(and other keys that run a program) changing what git does.
+(and other keys that run a program, such as core.pager or core.editor) changing what git does. The
+denylist is read from .claude/pii-denylist.txt next to this hook, wherever the command runs.
 
 A hit, or a scan that cannot run (unreadable file, no remote-tracking ref, git failure, a crash, bad hook
 input), returns a `deny` decision with the `path:line: rule` list. Values are never printed. A script file
@@ -70,9 +79,11 @@ def mentions_git_or_gh(command: str) -> bool:
     plain = re.sub(r'[\'"\\]', '', command.replace('\\\n', ''))
     if MENTIONS_GIT_OR_GH.search(plain) or ANSI_C_ESCAPE.search(command):
         return True
-    globs = [t.rsplit('/', 1)[-1] for t in re.findall(r'[^\s;&|()<>`]+', plain) if re.search(r'[*?[]', t)]
+    globs = {t.rsplit('/', 1)[-1] for t in re.findall(r'[^\s;&|()<>`]+', plain) if re.search(r'[*?[]', t)}
     if not globs:
         return False
+    if any(len(g) > 64 for g in globs):
+        return True  # fnmatch is slow on a long pattern; parsing the command is not
     import fnmatch
 
     return any(fnmatch.fnmatchcase(name, g) for g in globs for name in ('git', 'gh', 'git-push', 'git-send-pack'))
@@ -111,7 +122,8 @@ def main() -> int:
         return 0
 
     try:
-        denylist = pii_scan.load_denylist(cwd / pii_scan.DEFAULT_DENYLIST)
+        # the denylist next to this hook, not under the call's directory, which may be a subdirectory
+        denylist = pii_scan.load_denylist(Path(__file__).resolve().parents[1] / pii_scan.DEFAULT_DENYLIST.name)
         hits, scanned = pii_guard.check(command, cwd, denylist)
     except pii_scan.ScanError as e:
         _deny(f'PII guard: the scan could not run, so the command is blocked ({e}). Fix that and retry.')

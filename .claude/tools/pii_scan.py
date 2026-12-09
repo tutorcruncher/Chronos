@@ -157,7 +157,7 @@ DIFF_PLAIN = [
 # Images are read by a person before they are published (/pr-uat); as text they are noise. A file is
 # skipped only when it is named as an image and starts with an image's magic bytes, as git --text shows them
 # (a byte that is not UTF-8 reads as U+FFFD), so a text file named notes.png is still scanned.
-IMAGE_TEXT_MAGIC = re.compile('^(?:\ufffdPNG|GIF8[79]a|\ufffd{4}|RIFF.{4}WEBP)', re.DOTALL)
+IMAGE_TEXT_MAGIC = re.compile('^(?:\ufffdPNG|GIF8[79]a|\ufffd{4}.{0,4}(?:JFIF|Exif)|RIFF.{4}WEBP)', re.DOTALL)
 IMAGE_PATH_RE = re.compile(r'(?i)\.(?:png|jpe?g|gif|webp|ico)$')
 DEFAULT_DENYLIST = Path('.claude') / 'pii-denylist.txt'
 
@@ -352,8 +352,12 @@ def scan_diff(diff: str, denylist: list[str] | None = None) -> list[Hit]:
             added.setdefault(path, []).append((n, text))
     hits = []
     for path, lines in added.items():
-        if IMAGE_PATH_RE.search(path) and IMAGE_TEXT_MAGIC.match(lines[0][1]):
-            continue
+        if IMAGE_PATH_RE.search(path):
+            first_line, first_text = lines[0]
+            # a new file shows its magic bytes; a changed one starts mid-file, so binary content has to do
+            changed_binary = first_line > 1 and any('\x00' in t for _, t in lines)
+            if IMAGE_TEXT_MAGIC.match(first_text) or changed_binary:
+                continue
         for n, text in lines:
             # UTF-16 text shows NUL between its characters; without them it reads as ASCII
             hits.extend(Hit(path, n, rule, detail) for rule, detail in scan_line(text.replace('\x00', ''), denylist))

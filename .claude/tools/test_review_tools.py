@@ -275,12 +275,22 @@ def test_celery_compat_passes_compatible_changes():
         (WORKER + "celery_app.conf.task_routes['x'] = {'queue': 'w'}\n", QUEUE, 'task_routes changed'),
         (WORKER + "celery_app.conf.task_routes.update({'x': {'queue': 'w'}})\n", QUEUE, 'task_routes changed'),
         (WORKER + "setattr(celery_app.conf, 'task_default_queue', 'w')\n", QUEUE, 'task_default_queue changed'),
-        (WORKER.replace('countdown=60)', "countdown=60, routing_key='x')"), QUEUE, 'routing_key changed'),
+        (WORKER.replace('countdown=60)', "countdown=60, routing_key='x')"), QUEUE, 'routing_key changed: a task'),
         (
             WORKER.replace('update(', "update(broker_transport_options={'global_keyprefix': 'c:'}, "),
             QUEUE,
             'broker_transport_options changed',
         ),
+        (WORKER, QUEUE + '    model_config: ConfigDict = ConfigDict(strict=True)\n', 'beyond its fields'),
+        (WORKER, QUEUE + "    source: ClassVar[str] = 'tc2'\n", 'beyond its fields'),
+        (WORKER + "celery_app.conf.task_routes.update(x={'queue': 'w'})\n", QUEUE, 'task_routes changed'),
+        (WORKER + "celery_app.conf.task_routes |= {'x': {'queue': 'w'}}\n", QUEUE, 'task_routes changed'),
+        (WORKER + "del celery_app.conf.task_routes['job_dispatcher']\n", QUEUE, 'task_routes changed'),
+        (WORKER.replace('countdown=60)', "countdown=60, **{'queue': 'x'})"), QUEUE, 'a queue= keyword'),
+        (WORKER.replace('countdown=60)', 'countdown=60, priority=5)'), QUEUE, 'priority list'),
+        (WORKER + 'celery_app.conf.task_default_priority = 5\n', QUEUE, 'priority list'),
+        (WORKER + "celery_app.conf.task_default_exchange_type = 'fanout'\n", QUEUE, 'reach no queue'),
+        (WORKER.replace('countdown=60)', "countdown=60, exchange='x', routing_key='y')"), QUEUE, 'reach no queue'),
     ],
 )
 def test_celery_compat_flags_breaking_changes(worker, queue, expected):

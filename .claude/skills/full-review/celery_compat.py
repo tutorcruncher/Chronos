@@ -14,11 +14,12 @@ Compares, between the two revisions:
 - the rest of `class JobPayload`: its bases, `model_config`, validators and methods, which pydantic applies
   to the jobs already in Redis;
 - the queue and format settings (`task_routes`, `task_default_queue`, `task_queues`, `task_serializer`,
-  `accept_content`, `broker_transport_options`, `task_default_exchange`, `task_default_routing_key`) where
-  `chronos/` sets them as a keyword, an attribute (`conf.x = ...`), a subscript (`conf['x'] = ...`,
-  `conf.task_routes['t'] = ...`), a dict key, `setattr(conf, 'x', ...)` or `conf.x.update(...)`; every
-  `queue=` and `routing_key=` keyword (on a `.task(...)` decorator or an `apply_async` call); and the queue
-  names `chronos/tasks/queue.py` reads with `llen` (`celery` is Celery's default queue).
+  `accept_content`, `broker_transport_options`, `task_default_exchange_type`, `task_default_priority`) where
+  `chronos/` sets them as a keyword, an attribute (`conf.x = ...`, `conf.x |= ...`, `del conf.x[...]`), a
+  subscript (`conf['x'] = ...`, `conf.task_routes['t'] = ...`), a dict key (`**{'queue': ...}` too),
+  `setattr(conf, 'x', ...)` or a method call on it (`conf.task_routes.update(...)`); every `queue=`,
+  `exchange=`, `routing_key=` and `priority=` keyword (on a `.task(...)` decorator or an `apply_async` call);
+  and the queue names `chronos/tasks/queue.py` reads with `llen` (`celery` is Celery's default queue).
 
 Fails (exit 1) when a task name disappears (removed, renamed or moved module), when a task loses a
 parameter, when a task gains a parameter with no default or a parameter loses its default, when a
@@ -26,14 +27,15 @@ positional parameter moves or becomes keyword-only (queued calls such as the ret
 position), when a parameter becomes positional-only (the dispatcher passes `kwargs`), when
 `JobPayload` loses a field, gains one with no default (`...`, `Field(...)` and `Field(default=...)` count as
 no default), changes a field's type or its `Field(...)` (jobs in Redis carry every field, so a value the old
-model allowed may fail), changes anything else in the class, when a Redis key changes or a new one appears (code may move to it and strand the jobs under the old
-one), or when a queue or format setting, a `queue=` keyword or a measured queue name changes. Exit 2 when
-git cannot read a revision. Standard library only.
+model allowed may fail), or changes anything else in the class (`model_config`, a `ClassVar`, a validator,
+a base), when a Redis key changes or a new one appears (code may move to it and strand the jobs under the
+old one), or when a queue or format setting, one of those keywords or a measured queue name changes. Exit 2
+when git cannot read a revision. Standard library only.
 
 It checks old work reaching new code. New work reaching old code (a new task, or a new optional parameter
 an old worker does not know) is the deploy question the architect answers; this gate cannot see it. Nor can
 it see a Redis key built inline (`f'jobs:{x}'`) while the constants stay the same, a module-level setting
-read through `config_from_object`, or a `-Q` change in `Procfile`: the architect checks those.
+read through `config_from_object`, or a `-Q` change in `Procfile` or `Makefile`: the architect checks those.
 """
 
 from __future__ import annotations
@@ -97,7 +99,7 @@ def _has_default(value: ast.expr | None) -> bool:
     """A pydantic field default: anything but nothing, `Field()` or `Field(...)` without default/default_factory."""
     if value is None or (isinstance(value, ast.Constant) and value.value is ...):
         return False
-    if isinstance(value, ast.Call) and getattr(value.func, 'id', getattr(value.func, 'attr', None)) == 'Field':
+    if _is_field_call(value):
         given = [k.value for k in value.keywords if k.arg in ('default', 'default_factory')] + value.args[:1]
         return any(not (isinstance(v, ast.Constant) and v.value is ...) for v in given)
     return True
@@ -125,8 +127,17 @@ def job_payload_fields(sources: dict[str, str]) -> dict[str, tuple[str, bool, st
             ast.dump(s.value) if _is_field_call(s.value) else '',
         )
         for s in (node.body if node else [])
-        if isinstance(s, ast.AnnAssign) and isinstance(s.target, ast.Name)
+        if _is_field(s)
     }
+
+
+def _is_field(s: ast.stmt) -> bool:
+    """`name: type = ...` in a pydantic model, except `model_config` and a `ClassVar`, which pydantic does not
+    read as fields."""
+    if not (isinstance(s, ast.AnnAssign) and isinstance(s.target, ast.Name)) or s.target.id == 'model_config':
+        return False
+    outer = s.annotation.value if isinstance(s.annotation, ast.Subscript) else s.annotation
+    return getattr(outer, 'id', getattr(outer, 'attr', None)) != 'ClassVar'
 
 
 def job_payload_rest(sources: dict[str, str]) -> list[str]:
@@ -137,7 +148,7 @@ def job_payload_rest(sources: dict[str, str]) -> list[str]:
     rest = [ast.dump(b) for b in node.bases + node.keywords + node.decorator_list]
     for s in node.body:
         docstring = isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant) and isinstance(s.value.value, str)
-        if not docstring and not (isinstance(s, ast.AnnAssign) and isinstance(s.target, ast.Name)):
+        if not docstring and not _is_field(s):
             rest.append(ast.dump(s))
     return rest
 
@@ -154,9 +165,13 @@ def redis_keys(sources: dict[str, str]) -> dict[str, str]:
 
 
 QUEUE_SETTINGS = (
-    'task_routes', 'task_default_queue', 'task_queues', 'task_serializer', 'accept_content', 'queue',
-    'routing_key', 'broker_transport_options', 'task_default_exchange', 'task_default_routing_key',
+    'task_routes', 'task_default_queue', 'task_queues', 'task_serializer', 'accept_content', 'queue', 'exchange',
+    'routing_key', 'priority', 'broker_transport_options', 'task_default_exchange_type', 'task_default_priority',
 )  # fmt: skip
+# an exchange or routing key can send a task to no queue at all (celery/app/amqp.py)
+NO_QUEUE_SETTINGS = ('exchange', 'routing_key', 'task_default_exchange_type')
+# a priority moves a task to its own Redis list, which `llen('celery')` does not count
+PRIORITY_SETTINGS = ('priority', 'task_default_priority')
 
 
 def _setting_name(target: ast.expr) -> str | None:
@@ -172,10 +187,10 @@ def _setting_name(target: ast.expr) -> str | None:
 
 def queue_settings(sources: dict[str, str]) -> dict[str, str]:
     """Each queue or format setting under chronos/, mapped to the AST dumps of every value it is given: as a
-    keyword (`task_routes=...`, `queue='x'`), an assignment (`conf.task_default_queue = ...`,
-    `conf['task_default_queue'] = ...`, `conf.task_routes['t'] = ...`), a dict key
-    (`conf.update({'task_serializer': ...})`), `setattr` or `conf.x.update(...)`. Plus the queue names queue.py
-    measures."""
+    keyword (`task_routes=...`, `queue='x'`, `**{'queue': 'x'}`), an assignment, `|=` or `del`
+    (`conf.task_default_queue = ...`, `conf['task_default_queue'] = ...`, `conf.task_routes['t'] = ...`), a dict
+    key (`conf.update({'task_serializer': ...})`), `setattr` or a method call (`conf.task_routes.update(...)`).
+    Plus the queue names queue.py measures."""
     found: dict[str, list[str]] = {}
 
     def add(name: object, value: ast.expr) -> None:
@@ -189,13 +204,22 @@ def queue_settings(sources: dict[str, str]) -> dict[str, str]:
                 if getattr(func, 'id', None) == 'setattr' and len(node.args) == 3:  # setattr(conf, 'x', value)
                     if isinstance(node.args[1], ast.Constant):
                         add(node.args[1].value, node.args[2])
-                elif isinstance(func, ast.Attribute) and func.attr == 'update' and node.args:  # conf.x.update(...)
-                    add(_setting_name(func.value), node.args[0])
+                elif isinstance(func, ast.Attribute):  # conf.task_routes.update(...), .pop(...), ...
+                    add(_setting_name(func.value), node)
             if isinstance(node, ast.keyword):
+                if node.arg is None and isinstance(node.value, ast.Dict):  # apply_async(**{'queue': 'x'})
+                    for k, v in zip(node.value.keys, node.value.values):
+                        if isinstance(k, ast.Constant):
+                            add(k.value, v)
                 add(node.arg, node.value)
             elif isinstance(node, ast.Assign):
                 for t in node.targets:
                     add(_setting_name(t), node.value)
+            elif isinstance(node, ast.AugAssign):  # conf.task_routes |= {...}
+                add(_setting_name(node.target), node)
+            elif isinstance(node, ast.Delete):  # del conf.task_routes['t']
+                for t in node.targets:
+                    add(_setting_name(t), t)
             elif isinstance(node, ast.Dict):
                 for k, v in zip(node.keys, node.values):
                     if isinstance(k, ast.Constant) and k.value != 'queue':  # a route's 'queue' sits in task_routes
@@ -257,6 +281,10 @@ def compare(old: dict[str, str], new: dict[str, str]) -> list[str]:
                 )
             elif k == 'task_serializer':
                 problems.append(f'{k} changed: old workers drop the new tasks during the deploy (ContentDisallowed)')
+            elif k in NO_QUEUE_SETTINGS:
+                problems.append(f'{k} changed: a task may reach no queue at all, and is lost')
+            elif k in PRIORITY_SETTINGS:
+                problems.append(f'{k} changed: tasks move to a priority list that llen(celery) does not count')
             elif k == 'broker_transport_options':
                 problems.append(f'{k} changed: a key prefix moves the queues, a visibility_timeout changes restores')
             else:

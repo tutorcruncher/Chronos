@@ -242,13 +242,13 @@ restates this rule.
 
 `.claude/tools/pii_scan.py` enforces part of it. A PreToolUse hook in `.claude/settings.json` parses each Bash
 command as the shell will, and finds git and gh wherever they run: after a wrapper or reserved word, inside `$(...)`,
-`eval` or `bash -c`. It refuses a git or gh command handed as text to another program (`trap`, `python3 -c`), and a
-script file the command runs is not read. It scans what `git commit` will commit (the staged diff, plus the working tree for `-a` or a
+`eval` or `bash -c`. It refuses a git or gh command handed as text to another program (`trap`, a `python3 -c` program
+that starts a process), and a script file the command runs is not read. It scans what `git commit` will commit (the staged diff, plus the working tree for `-a` or a
 pathspec) and its message, every commit and annotated tag a `git push` sends (each pushed ref, not only the current
 branch), and the command text and files before any `gh` command that is not read-only. It reads all of that before
 the command runs, so it refuses an add, commit, push or file-reading gh write that follows a command which may change
-them (a checkout, a merge, a script, a file write whose text is not in the command): run those as separate Bash
-calls. It blocks on a hit, when the scan cannot run, when it crashes or times out (`onFailure: block`), and when text,
+them (a checkout, a merge, a script, a file write whose text is not in the command), and a file it saw written once
+such a command has run: run those as separate Bash calls. It blocks on a hit, when the scan cannot run, when it crashes or times out (`onFailure: block`), and when text,
 a path, a directory or a command name comes from something it cannot see. `post_pr_review.py` scans the exact review
 it sends, and `/full-review` treats a hit as a BLOCKER. The
 scan recognises addresses, phone-number shapes, key shapes, hosting hostnames, URLs whose host is not a placeholder,

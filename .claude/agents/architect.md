@@ -96,8 +96,13 @@ per-branch Redis lists (`chronos/tasks/queue.py`) reach the new dispatcher.
   `chronos/worker.py`) and `celery` (Celery's default queue, which `get_celery_queue_length` in
   `chronos/tasks/queue.py` measures). A `task_default_queue` or `task_queues` setting, or a `queue=`
   on a `.task(...)` decorator or an `apply_async` call, moves tasks too. So does a key built inline
-  while the constants stay. A change strands the jobs already queued under the old names, and
-  backpressure reads an empty list.
+  while the constants stay, a setting read through `config_from_object`, or a `-Q` change in
+  `Procfile` or `Makefile` (production starts the worker with `make run-worker`). A change strands the
+  jobs already queued under the old names, and backpressure reads an empty list.
+- A `priority=` on a call or a `task_default_priority` puts tasks on their own Redis list (`celery`
+  plus a priority suffix). A worker still runs them, but `LLEN celery` does not count them, so
+  backpressure and the "Queue is too long" alert miss them. An `exchange=` with a `routing_key=`, or
+  a `task_default_exchange_type` of `fanout`, can send a task to no queue at all.
 - Task arguments are JSON (`task_serializer='json'`, `accept_content=['json']`): no datetimes, models
   or bytes. Removing `json` from `accept_content` makes the new workers drop the tasks already
   queued. A new `task_serializer` makes the old workers drop the new tasks during the deploy. Both
@@ -151,10 +156,11 @@ Any change needs an "Outbound webhooks" statement in the PR body. Missing: BLOCK
 - The new dispatcher worker starts its loop by sending `job_dispatcher_task` with `countdown=60` to
   the `dispatcher` queue (`chronos/tasks/worker_startup.py`). Three facts decide what happens next:
   whether the old dispatcher worker still consumes that queue when the new one is ready; whether it
-  already holds an unacked `dispatcher` message (the prefetch count is 1, so one held message leaves
-  the start message to the new worker, and both loops run); and whether SIGTERM reaches the old
-  worker's pool process or only its main process. Local runs of two dispatcher workers with the
-  `Procfile` flags, the old worker holding no message, gave four results:
+  already holds an unacked `dispatcher` message whose countdown has ended (the prefetch count is 1,
+  so that message leaves the start message to the new worker, and both loops run; a message still in
+  its countdown raises the count, so it does not); and whether SIGTERM reaches the old worker's pool
+  process or only its main process. Local runs of two dispatcher workers with the `Procfile` flags,
+  the old worker holding no such message, gave four results:
 
   | Old worker when the new one is ready | SIGTERM reaches | Result |
   |---|---|---|

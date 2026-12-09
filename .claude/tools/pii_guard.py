@@ -10,6 +10,7 @@ Two rules keep it sound without modelling every command:
   a git add, commit or push, or a gh write that reads a file or pushes, must not come after a command that
   can change those: anything outside a short list of read-only commands. Such a line is refused with a
   request to split it, unless the earlier command is a file write whose text is in the command itself.
+  That file is trusted only until a later command that may change files runs.
 - Text, paths, directories and command names that come from something the hook cannot see are refused.
 """
 
@@ -39,7 +40,18 @@ SIMPLE_VAR = re.compile(r'^\$(?:([A-Za-z_][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_
 RESERVED = {'if', 'then', 'else', 'elif', 'fi', 'do', 'done', 'while', 'until', 'esac', '{', '}', '!', 'time'}
 SHELLS = {'bash', 'sh', 'zsh', 'dash', 'ksh', 'fish'}
 # a git or gh command written as text, for another program to run: `trap 'git push' EXIT`, `python3 -c "..."`
-GIT_TEXT = re.compile(r'(?<![\w.-])(?:(?:git|gh)\s+-{0,2}\w|git-(?:push|send-pack|http-push|commit|subtree)\b)')
+GIT_TEXT = re.compile(
+    r'(?<![\w.-])(?:git\s+-{0,2}\w|gh\s+(?:api\b|\w+\s+(?:create|new|comment|edit|review|merge|upload|close|reopen|'
+    r'delete|set|ready|lock)\b)|git-(?:push|send-pack|http-push|commit|subtree)\b)'
+    r"|['\"](?:git|gh)['\"]\s*,"  # a program run in list form: ['git', 'push']
+)
+# Interpreters whose inline program (-c, -e, a heredoc) may run git: refused when it starts a process and names git
+INTERPRETER = re.compile(r'^(?:python[\d.]*|node|nodejs|ruby|perl|php|deno|bun|osascript)$')
+RUNS_PROCESS = re.compile(
+    r'\b(?:subprocess|os\.(?:system|popen|exec\w*|spawn\w*)|pty\.spawn|child_process|exec(?:File)?Sync|spawnSync|'
+    r'Popen|IO\.popen|Open3|system\s*\(|exec\s*\(|do shell script)'
+)
+GIT_NAME = re.compile(r"(?:^|[\s'\"`(\[,])(?:git|gh)(?=$|[\s'\"`),\]])")
 # Run their arguments as a command, with arguments the hook cannot see
 ARG_RUNNERS = {'xargs', 'find', 'parallel', 'watch'}
 # Take a command and run it: the command after them is what runs
@@ -60,14 +72,14 @@ INERT = {
 # Their arguments are data: a git or gh word among them is not run
 ARG_COMMANDS = {
     'echo', 'printf', 'grep', 'egrep', 'fgrep', 'rg', 'ag', 'which', 'type', 'man', 'ls', 'cat', 'head', 'tail',
-    'wc', 'sed', 'jq', 'test', '[', '[[', 'file', 'stat', 'basename', 'dirname',
+    'wc', 'sed', 'awk', 'jq', 'test', '[', '[[', 'file', 'stat', 'basename', 'dirname',
 }  # fmt: skip
 GIT_REDIRECT_ENV = {'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_NAMESPACE'}
 GIT_GLOBAL_VALUE = {'-C', '-c', '--config-env', '--namespace', '--super-prefix', '--exec-path'}
 # `git -c` keys that change which commits a push sends, what a subcommand means, or run a program
 GIT_CONFIG_REFUSED = (
     'alias.', 'remote.', 'push.', 'branch.', 'include.', 'includeif.', 'core.hookspath', 'core.sshcommand',
-    'core.fsmonitor', 'filter.', 'credential.',
+    'core.fsmonitor', 'core.pager', 'pager.', 'core.editor', 'sequence.editor', 'filter.', 'credential.',
 )  # fmt: skip
 # fmt: off
 GIT_BUILTINS = {
@@ -79,14 +91,15 @@ GIT_BUILTINS = {
     'update-ref', 'worktree', 'maintenance', 'prune', 'repack', 'pack-refs', 'archive', 'bundle', 'commit-tree',
     'hash-object', 'write-tree', 'read-tree', 'mktree', 'replace', 'interpret-trailers', 'stripspace',
     'check-ref-format', 'show-branch', 'annotate', 'verify-pack', 'mergetool', 'difftool', 'gui', 'citool',
+    'rerere',
 }
 # subcommands whose arguments may hold a command to run: `git rebase -x 'git push'`
-GIT_RUNS_TEXT = {'submodule', 'bisect', 'rebase', 'filter-branch', 'mergetool', 'difftool', 'worktree'}
+GIT_RUNS_TEXT = {'submodule', 'bisect', 'rebase', 'mergetool', 'difftool', 'worktree'}
 GIT_READ = {
     'status', 'diff', 'log', 'show', 'rev-parse', 'ls-files', 'ls-tree', 'ls-remote', 'cat-file', 'for-each-ref',
     'rev-list', 'merge-base', 'shortlog', 'describe', 'blame', 'grep', 'count-objects', 'var', 'help', 'version',
     'check-ignore', 'check-attr', 'name-rev', 'whatchanged', 'show-ref', 'diff-tree', 'diff-index', 'diff-files',
-    'cherry', 'range-diff', 'fsck', 'verify-commit', 'verify-tag',
+    'cherry', 'range-diff', 'fsck', 'verify-commit', 'verify-tag', 'merge-tree', 'show-index',
 }
 GIT_COMMIT_FLAGS = {
     '--author', '--cleanup', '--date', '--file', '--fixup', '--message', '--pathspec-from-file', '--reedit-message',
@@ -178,6 +191,8 @@ class Command:
     scope: tuple = ()  # the subshells, `( ... )`, this command runs in
     piped: bool = False  # part of a pipeline, so it runs in a subshell
     pipe_last: bool = False  # the last part of a pipeline: zsh runs it in the current shell
+    before: str = ''  # the operator before it: '&&', '||', ';' or ''
+    after: str = ''  # the operator after it
 
     def empty(self) -> bool:
         return not (self.words or self.heredocs or self.herestrings or self.stdin_files or self.writes)
@@ -292,15 +307,16 @@ class _Parser:
             self.redirect = None
         self.buf, self.exps, self.quoted, self.in_word = [], [], False, False
 
-    def end_cmd(self) -> None:
+    def end_cmd(self, op: str = ';') -> None:
         self.end_word()
         if not self.cmd.empty():
             self.cmd.scope = tuple(self.scope)
             self.cmd.pipe_last = self.pipe_in and not self.cmd.piped
             self.cmd.piped = self.cmd.piped or self.pipe_in
+            self.cmd.after = op
             self.commands.append(self.cmd)
         self.pipe_in = False
-        self.cmd = Command()
+        self.cmd = Command(before=op)
 
     def add(self, text: str, expansion: bool = False) -> None:
         self.buf.append(text)
@@ -434,7 +450,7 @@ class _Parser:
                 e = s.find('\n', self.i)
                 self.i = n if e < 0 else e
             elif two in ('&&', '||', ';;', ';&'):
-                self.end_cmd()
+                self.end_cmd(two if two in ('&&', '||') else ';')
                 self.i += 2
             elif two == '|&' or (c == '|' and two != '||'):
                 self.cmd.piped = True
@@ -584,14 +600,21 @@ def _base64_blob(text: str) -> bytes | None:
         raise ScanError(f'cannot decode the base64 content: {e}') from e
 
 
+BRACE = re.compile(r'\{([^{},]*,[^{}]*)\}')  # linear: a stray `{` before many commas does not backtrack
+
+
 def _brace_variants(text: str, limit: int = 32) -> list[str]:
-    """`a{b,c}d` -> ['abd', 'acd']: the words a shell's brace expansion makes, so the scan sees joined text."""
-    m = re.search(r'\{([^{}]*,[^{}]*)\}', text)
-    if not m or limit <= 1:
-        return [text]
-    out: list[str] = []
-    for part in m.group(1).split(','):
-        out += _brace_variants(text[: m.start()] + part + text[m.end() :], limit // 2)
+    """`a{b,c}d` -> ['abd', 'acd']: the words a shell's brace expansion makes, so the scan sees joined text.
+    At most `limit` words: a JSON body is one brace group split at every comma, and would make millions."""
+    todo, out = [text], []
+    while todo:
+        t = todo.pop()
+        m = BRACE.search(t)
+        parts = m.group(1).split(',') if m else []
+        if not m or len(out) + len(todo) + len(parts) > limit:
+            out.append(t)
+            continue
+        todo += [t[: m.start()] + part + t[m.end() :] for part in parts]
     return out
 
 
@@ -617,6 +640,16 @@ def scan_file(path: Path, denylist: list[str]) -> list:
     return pii_scan.scan_text(_decode(blob), f'{path} (decoded)', denylist)
 
 
+def _deletes_only(args: list[Word]) -> bool:
+    """`git push origin --delete x` or `git push origin :x`: a push that only deletes, so it sends nothing."""
+    opts, positional = _options(args, _same_spellings(GIT_PUSH_VALUE))
+    flags = {f for f, _, _ in opts}
+    refs = positional[1:]
+    if not refs or flags & {'--all', '--branches', '--mirror', '--tags', '--follow-tags'}:
+        return False
+    return bool(flags & {'-d', '--delete'}) or all(w.text.startswith(':') and w.text != ':' for w in refs)
+
+
 def _run_git(args: list[str], cwd: Path) -> subprocess.CompletedProcess:
     return subprocess.run(['git', *args], capture_output=True, text=True, errors='replace', check=False, cwd=cwd)
 
@@ -633,12 +666,15 @@ class Scanner:
         self.vars: dict[str, str | None] = {'HOME': os.path.expanduser('~')}
         self.cwd_by_scope: dict[tuple, Path | None] = {(): cwd}
         self.dir_stack: list[Path | None] = []
-        self.written: dict[Path, str] = {}  # path -> 'visible' (text in the command), 'append' or 'unseen'
+        # path -> ('visible' (text in the command), 'append' or 'unseen', the number of marks when it was written)
+        self.written: dict[Path, tuple[str, int]] = {}
         self.changed: str | None = None  # the first command that may change what a later write publishes
-        # (repository, name) -> the error or hits of a new branch or tag this line makes at HEAD
-        self.ref_alias: dict[tuple[Path, str], tuple[ScanError | None, list]] = {}
+        self.marks = 0  # how many commands so far may change files or refs
+        # (repository, name) -> (branch or tag, the error or hits of its message) for a ref this line makes at HEAD
+        self.ref_alias: dict[tuple[Path, str], tuple[str, ScanError | None, list]] = {}
         self.git_env_redirect = False
-        self.adds: list[tuple[list[Word], Path, str | None]] = []  # each `git add`, scanned by a later commit
+        self.adds: list[tuple[list[Word], Path]] = []  # each `git add`, scanned by a later commit
+        self.branch = False  # the current command is in a conditional branch or a loop
         self.decoded: list[str] = []  # the words as the shell reads them: quotes joined, $'..' decoded, braces
         self.next_scope = 0
         self.cache: dict[tuple, object] = {}
@@ -697,6 +733,7 @@ class Scanner:
         return cwd / os.path.expanduser(text)
 
     def mark(self, what: str) -> None:
+        self.marks += 1
         if self.changed is None:
             self.changed = what
 
@@ -752,7 +789,9 @@ class Scanner:
         if w.text in STDIN_PATHS and not w.expansions:
             return self.stdin_hits(cmd, cwd)
         p = self.path(w, cwd)
-        how = self.written.get(p)
+        how, marks = self.written.get(p, (None, 0))
+        if how is not None and marks < self.marks:
+            raise ScanError(f'{p} may change after it is written, by `{self.changed}` in the same command')
         if how == 'unseen':
             raise ScanError(f'{p} is written earlier in this command by something the hook cannot see')
         if how == 'visible':
@@ -786,14 +825,14 @@ class Scanner:
                 continue
             p = cwd / os.path.expanduser(text)
             if not visible:
-                self.written[p] = 'unseen'
                 self.mark(f'{name or "a redirect"} > {x.target.text}')
-            elif x.append and self.written.get(p) == 'unseen':
+                self.written[p] = ('unseen', self.marks)
+            elif x.append and self.written.get(p, ('',))[0] == 'unseen':
                 pass  # appended to text the hook cannot see
             elif x.append and (p.exists() or p in self.written):
-                self.written[p] = 'append'
+                self.written[p] = ('append', self.marks)
             else:
-                self.written[p] = 'visible'
+                self.written[p] = ('visible', self.marks)
 
     # --- commands ---
 
@@ -816,13 +855,19 @@ class Scanner:
         for w in cmd.words + cmd.herestrings:
             self.decoded += _brace_variants(w.text)
         self.decoded += [h.body.replace('\\\n', '') for h in cmd.heredocs]
+        for w in cmd.words:  # "a@$D": the text the shell joins from a variable
+            if w.expansions and (text := self.resolve(w, cwd)) is not None:
+                self.decoded.append(text)
 
         words = list(cmd.words)
         assignments = []
+        self.branch = False  # inside if, while or a loop body: it may not run
         while words and (words[0].text in RESERVED or ASSIGNMENT.match(words[0].text)):
             w = words.pop(0)
             if w.text not in RESERVED:
                 assignments.append(w)
+            elif w.text in ('if', 'elif', 'then', 'else', 'while', 'until', 'do', '!'):
+                self.branch = True
         if not words:  # bare assignments, or a redirect on a group: `{ ...; } > file`
             for w in assignments:
                 self.set_var(w, cwd, exported=False)
@@ -874,22 +919,40 @@ class Scanner:
         if name in ('source', '.'):
             self.vars = dict.fromkeys(self.vars)  # the script may set any variable
         if name in ('cd', 'pushd', 'popd'):
-            if cmd.pipe_last:
-                self.cwd_by_scope[scope] = None  # bash runs it in a subshell, zsh in this shell
+            if cmd.pipe_last or cmd.before == '||' or self.branch:
+                # bash runs a piped cd in a subshell and zsh in this shell; `cd a || cd b` and a cd in a
+                # branch may or may not run
+                self.cwd_by_scope[scope] = None
             elif not cmd.piped:  # a pipeline runs each command in a subshell
                 self.change_dir(name, args, scope, cwd)
+                new = self.cwd_by_scope.get(scope)
+                if new is not None and not new.is_dir() and cmd.after != '&&':
+                    self.cwd_by_scope[scope] = None  # it fails, and the next command runs where the shell was
             return
 
         if name == 'env' and any(w.text.startswith(('-S', '--split-string')) for w in args):
             self.scan_env_split(args, scope, cwd, depth)
             return
+        interpreter = next((i for i, w in enumerate(words) if INTERPRETER.match(os.path.basename(w.text))), None)
+        if interpreter is not None:
+            program = [w.text for w in words[interpreter + 1 :]] + [h.body for h in cmd.heredocs]
+            program += [w.text for w in cmd.herestrings]
+            if any(RUNS_PROCESS.search(t) and GIT_NAME.search(t) for t in program):
+                raise ScanError(
+                    f'`{os.path.basename(words[interpreter].text)}` runs a program that starts git or gh, which the '
+                    'hook cannot check; run git or gh directly'
+                )
         # the command that actually runs: past wrappers such as `timeout 60` or `sudo -u x`
         k = next((i for i, w in enumerate(words) if os.path.basename(w.text) in {'git', 'gh', 'eval'} | SHELLS), None)
         if k is None:
-            if name not in ARG_COMMANDS and any(GIT_TEXT.search(w.text) for w in args):
+            # `xargs grep "git push"` searches for text; an interpreter's program was checked above
+            data = interpreter is not None or any(os.path.basename(w.text) in ARG_COMMANDS for w in words)
+            if not data and any(GIT_TEXT.search(w.text) for w in args):
                 raise ScanError(
                     f'`{name}` is given a git or gh command as text, which the hook cannot check; run it directly'
                 )
+            if name == 'trap' and any(w.expansions for w in args):
+                raise ScanError('`trap` runs a command the hook cannot resolve')
             self.inert_or_mark(name)
             return
         if k > 0 and name in ARG_COMMANDS:
@@ -1009,6 +1072,10 @@ class Scanner:
         while i < len(words) and seen < positionals:
             w = words[i]
             i += 1
+            if takes_value:  # `git -C "$WT"`, `gh -R "$REPO"`: the caller resolves the value it needs
+                out.append(w)
+                takes_value = False
+                continue
             if w.expansions:
                 text = self.resolve(w, cwd)
                 if text is None:
@@ -1018,9 +1085,7 @@ class Scanner:
                 new = [w]
             for x in new:
                 out.append(x)
-                if takes_value:
-                    takes_value = False
-                elif x.text in value_flags:
+                if x.text in value_flags:
                     takes_value = True
                 elif not x.text.startswith('-'):
                     seen += 1
@@ -1039,7 +1104,7 @@ class Scanner:
             sub = 'add'
         if sub not in GIT_READ | GIT_BUILTINS:
             raise ScanError(f'`git {sub}` is not a git command the hook knows, so it cannot tell what it publishes')
-        if sub in GIT_RUNS_TEXT and any(GIT_TEXT.search(t) for t in texts):
+        if sub in GIT_RUNS_TEXT and (GIT_TEXT.search(' '.join(texts)) or any(GIT_TEXT.search(t) for t in texts)):
             raise ScanError(f'`git {sub}` is given a git or gh command to run, which the hook cannot check')
         if (local_env or self.git_env_redirect) and sub not in GIT_READ:
             raise ScanError(
@@ -1055,16 +1120,13 @@ class Scanner:
                 raise ScanError(f'{git_cwd} does not exist yet, so the push cannot be checked')
             return  # a repository this line creates: nothing to publish until it is pushed, which is scanned
         if sub == 'add':
-            self.adds.append((args, git_cwd, self.changed))  # scanned by a later commit in this line
+            self.adds.append((args, git_cwd))  # scanned by a later commit in this line
             return
+        if sub == 'push' and _deletes_only(args):
+            return  # deleting a remote branch or tag sends nothing
         self.require_unchanged(f'git {sub}')
         if sub == 'commit':
-            for add_args, add_cwd, changed in self.adds:
-                if changed is not None:
-                    raise ScanError(
-                        f'`git add` runs after `{changed}` in the same command, which may change what it stages '
-                        'after the hook has checked it; run them as separate Bash calls'
-                    )
+            for add_args, add_cwd in self.adds:
                 self.hits += self.scan_git_add(add_args, add_cwd)
                 self.scanned.append('git add')
             self.adds = []
@@ -1082,6 +1144,9 @@ class Scanner:
         if outputs:  # `git diff --output=f` writes a file
             self.mark(f'git {sub} --output')
             return
+        if sub == 'mv' and any(w.text == '--force' or re.fullmatch(r'-[a-zA-Z]*f[a-zA-Z]*', w.text) for w in args):
+            self.mark('git mv -f')  # it overwrites a file a later command may read
+            return
         if sub in GIT_READ or sub in ('rm', 'mv'):  # rm and mv stage only what HEAD or the index has
             return
         if sub == 'config' and flags & {'--get', '--get-all', '--get-regexp', '--list', '-l', '--show-origin'}:
@@ -1094,12 +1159,6 @@ class Scanner:
             return
         if sub in ('branch', 'tag') and not names and not flags & {'-d', '-D', '-m', '-M', '-c', '-C', '-f'}:
             return  # listing
-        if (
-            sub == 'branch'
-            and flags <= {'--show-current', '--list', '-a', '-r', '-v', '-vv', '--contains'}
-            and not names
-        ):
-            return
         new = None
         if sub in ('checkout', 'switch'):
             made, rest = _options(args, _same_spellings({'-b', '-B', '-c', '-C'}))
@@ -1121,7 +1180,7 @@ class Scanner:
                         hits += self.file_hits(value, Command(), cwd)
             except ScanError as e:
                 error = e
-            self.ref_alias[(cwd, new)] = (error, hits)
+            self.ref_alias[(cwd, new)] = ('tag' if sub == 'tag' else 'branch', error, hits)
             return
         self.mark(f'git {sub}')
 
@@ -1217,6 +1276,11 @@ class Scanner:
         remote = next((v.text for f, v, _ in opts if f == '--repo'), None)
         if positional and remote is None:
             remote = positional.pop(0).text
+        config = _run_git(['config', '--get-regexp', r'^(push\.followtags|remote\..*\.mirror)$'], cwd).stdout.lower()
+        if 'push.followtags true' in config:
+            flags.add('--follow-tags')
+        if f'remote.{(remote or "origin").lower()}.mirror true' in config:
+            flags.add('--mirror')
         sources: list[str] = []
         tags: set[str] = set()
         if flags & {'--all', '--branches'}:
@@ -1235,8 +1299,6 @@ class Scanner:
                 tags.add('*')
             else:
                 refspecs.append(text)
-        if flags & {'-d', '--delete'} and not sources:
-            return []
         if not refspecs and not sources:
             refspecs = _run_git(['config', '--get-all', f'remote.{remote or "origin"}.push'], cwd).stdout.split()
             if not refspecs:
@@ -1255,7 +1317,7 @@ class Scanner:
                     tags.add('*')
             else:
                 if (cwd, src) in self.ref_alias:
-                    error, tag_hits = self.ref_alias[(cwd, src)]
+                    _, error, tag_hits = self.ref_alias[(cwd, src)]
                     if error is not None:
                         raise error
                     hits += tag_hits
@@ -1264,6 +1326,12 @@ class Scanner:
                     raise ScanError(f'`{src}` does not exist yet, so the push cannot be checked')
                 sources.append(src)
                 tags.add(src.removeprefix('refs/tags/'))
+        if '*' in tags:  # --tags or --follow-tags also send the tags this line makes
+            for (repo, _), (kind, error, tag_hits) in self.ref_alias.items():
+                if repo == cwd and kind == 'tag':
+                    if error is not None:
+                        raise error
+                    hits += tag_hits
         return hits + self.scan_unpushed(sources, cwd) + self.scan_tag_messages(tags, remote or 'origin', cwd)
 
     def scan_unpushed(self, sources: list[str], cwd: Path) -> list:
@@ -1387,6 +1455,8 @@ class Scanner:
                     files.append(Word(value.text.split('=@', 1)[1], value.expansions, value.quoted))
                 elif kind and kind not in GH_PLAIN_TYPES:
                     hits += self.expansion_hits(value.expansions, cwd)
+            if key == 'release create' and positional and any(f == '--notes-from-tag' for f, _, _ in opts):
+                hits += self.tag_message_hits(positional[0].text, cwd)
             sent = []
             if key in ('gist create', 'gist edit'):
                 sent = positional[1:] if sub == 'edit' else positional
@@ -1417,6 +1487,15 @@ class Scanner:
             self.mark(f'gh {key}')
         self.hits += hits
         self.scanned.append(f'gh {key}')
+
+    def tag_message_hits(self, tag: str, cwd: Path) -> list:
+        if (cwd, tag) in self.ref_alias:
+            _, error, hits = self.ref_alias[(cwd, tag)]
+            if error is not None:
+                raise error
+            return hits
+        message = _run_git(['for-each-ref', '--format=%(contents)', f'refs/tags/{tag}'], cwd).stdout
+        return pii_scan.scan_text(message, f'<tag {tag} message>', self.denylist)
 
     def scan_gh_alias(self, words: list[Word], scope: tuple, depth: int) -> bool:
         """Expand a gh alias and scan what it runs. False when the word is not an alias."""

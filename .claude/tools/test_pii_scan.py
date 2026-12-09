@@ -266,10 +266,10 @@ HOOK = Path(__file__).parent / 'pii_guard_hook.py'
 HOOK_PYTHON = os.environ.get('HOOK_PYTHON', sys.executable)
 
 
-def _run_hook(command: str, cwd: Path, env: dict | None = None) -> dict:
+def _run_hook(command: str, cwd: Path, env: dict | None = None, hook: Path = HOOK) -> dict:
     payload = json.dumps({'tool_name': 'Bash', 'tool_input': {'command': command}, 'cwd': str(cwd)})
     r = subprocess.run(
-        [HOOK_PYTHON, HOOK],
+        [HOOK_PYTHON, hook],
         input=payload,
         capture_output=True,
         text=True,
@@ -1105,14 +1105,26 @@ def test_hook_refuses_a_git_command_given_as_text(leak):
         "watch -n 1 'git push origin leaky'",
         "flock f -c 'git push origin leaky'",
         'python3 -c "import os; os.system(\'git push origin leaky\')"',
-        'awk \'BEGIN { system("git push origin leaky") }\'',
         "git rebase -x 'git push origin leaky' master",
         "git submodule foreach 'git push'",
+        'git submodule foreach git push',
+        'trap "$CMD" EXIT && git status',
+        "python3 -c \"import subprocess; subprocess.run(['git', 'push', 'origin', 'leaky'])\"",
+        "python3 -c \"import subprocess; subprocess.run(['gh', 'pr', 'comment', '1', '--body-file', 'leak.md'])\"",
+        "node -e \"require('child_process').execFileSync('git', ['push', 'origin', 'leaky'])\"",
+        "python3 - <<'EOF'\nimport os\nos.system('git push origin leaky')\nEOF",
+        'python3 <<< "import os; os.system(\'git push origin leaky\')"',
+        "uv run python -c \"import subprocess; subprocess.run(['git', 'push'])\"",
+        'git -c core.pager="git push origin leaky" log',
     ):
-        assert 'as text' in _reason(_run_hook(cmd, leak)) or 'to run' in _reason(_run_hook(cmd, leak)), cmd
+        assert 'could not run' in _reason(_run_hook(cmd, leak)), cmd
     for cmd in (
         'grep -n "git push" leak.md',
         "sed -n '/git push/p' leak.md",
+        "awk '/git push/' leak.md",
+        'echo leak.md | xargs grep "git push"',
+        'uv run pytest -k "gh pr"',
+        'python3 -c "print(\'git is a tool\')" && git status',
         'echo "run git push next"',
         'make install-git-hooks',
     ):
@@ -1204,13 +1216,28 @@ def test_hook_scans_authors_and_gh_positionals(leak, tmp_path):
     assert 'leak.md:1: email' in _reason(out)
     assert 'leak.md:1: email' in _reason(_run_hook('gh label create "$(cat leak.md)"', leak))
     assert _run_hook('gh pr comment "$PR" --body fine', leak) == {}
-    (leak / '.claude').mkdir()
-    (leak / '.claude' / 'pii-denylist.txt').write_text('acmeco\n')
+    hook = _hook_with_denylist(tmp_path, 'acmeco')
     _git(leak, '-c', 'user.name=Acmeco Ltd', '-c', 'user.email=ops@acmeco.example.org', 'commit', '-q',
          '--allow-empty', '-m', 'x')  # fmt: skip
-    reason = _reason(_run_hook('git push origin master', leak))
+    reason = _reason(_run_hook('git push origin master', leak, hook=hook))
     assert '<commit messages>' in reason
     assert '<commit authors>' in reason
+
+
+def _hook_with_denylist(tmp_path: Path, term: str) -> Path:
+    """A copy of the hook whose .claude/ holds a denylist, as the hook reads it from beside itself."""
+    tools = tmp_path / 'hookcopy' / '.claude' / 'tools'
+    tools.mkdir(parents=True)
+    for name in ('pii_guard_hook.py', 'pii_guard.py', 'pii_scan.py', 'gh_flags.json'):
+        (tools / name).write_text((HOOK.parent / name).read_text())
+    (tools.parent / 'pii-denylist.txt').write_text(term + '\n')
+    return tools / 'pii_guard_hook.py'
+
+
+def test_hook_reads_the_denylist_beside_it_from_a_subdirectory(leak, tmp_path):
+    hook = _hook_with_denylist(tmp_path, 'acmeco')
+    (leak / 'sub').mkdir()
+    assert 'denylist' in _reason(_run_hook('gh pr comment 1 --body "Acmeco notes"', leak / 'sub', hook=hook))
 
 
 def test_hook_allows_writes_that_publish_nothing(leak):
@@ -1299,10 +1326,136 @@ def test_hook_branches_that_allow(leak):
 def test_hook_scans_every_tag_when_the_remote_does_not_answer(repo):
     _git(repo, 'tag', '-a', 'v1', '-m', f'note {FAKE_EMAIL}')
     _git(repo, 'config', 'protocol.ext.allow', 'always')
-    _git(repo, 'remote', 'add', 'slow', 'ext::sh -c "sleep 30"')
+    _git(repo, 'remote', 'add', 'slow', 'ext::sh -c sleep% 30')
     assert '<tag v1 message>' in _reason(_run_hook('git push slow --tags', repo))
 
 
 def test_hook_denies_input_that_is_not_an_object(repo):
     r = subprocess.run([HOOK_PYTHON, HOOK], input='[]', capture_output=True, text=True, check=False)
     assert json.loads(r.stdout)['hookSpecificOutput']['permissionDecision'] == 'deny'
+
+
+# --- round 5 -----------------------------------------------------------------------------------------------------
+
+
+def test_hook_scans_tags_made_in_the_line_and_sent_by_pattern(leak):
+    for cmd in (
+        'git tag -a v9 -F leak.md && git push --follow-tags origin master',
+        'git tag -a v9 -m "$(cat leak.md)" && git push --tags origin',
+    ):
+        assert 'leak.md:1: email' in _reason(_run_hook(cmd, leak)), cmd
+    assert 'could not run' in _reason(_run_hook('git tag -a v9 -m "$NOTES" && git push --tags origin', leak))
+
+
+def test_hook_refuses_a_seen_file_changed_later_in_the_line(leak):
+    head = "cat > nb.md <<'EOF'\nPLACEHOLDER\nEOF\n"
+    for tail in (
+        'cat leak.md | tee -a nb.md && gh pr comment 1 --body-file nb.md',
+        'sed -i "" "s|PLACEHOLDER|x|" nb.md && gh pr comment 1 --body-file nb.md',
+        'cp leak.md nb.md && gh pr comment 1 --body-file nb.md',
+    ):
+        assert 'could not run' in _reason(_run_hook(head + tail, leak)), tail
+
+
+def test_hook_does_not_trust_a_cd_that_may_not_run(leak):
+    for cmd in (
+        'cd /nowhere 2>/dev/null || cd .; git push origin master',
+        'if true; then cd /tmp; fi; git push origin master',
+        'cd /nowhere; git push origin master',
+    ):
+        assert 'could not run' in _reason(_run_hook(cmd, leak)), cmd
+    assert _run_hook('cd . && git push -u origin master', leak) == {}
+
+
+def test_hook_reads_push_config_and_release_notes_from_tags(leak):
+    _git(leak, 'tag', '-a', 'v1', '-m', f'note {FAKE_EMAIL}')
+    assert '<tag v1 message>' in _reason(_run_hook('gh release create v1 --notes-from-tag', leak))
+    _git(leak, 'config', 'push.followTags', 'true')
+    assert '<tag v1 message>' in _reason(_run_hook('git push origin master', leak))
+
+
+def test_hook_scans_text_joined_from_a_variable(leak):
+    domain = FAKE_EMAIL.split(AT)[1]
+    out = _run_hook(f'D={domain}; gh pr comment 1 --body "person{AT}$D"', leak)
+    assert 'as the shell reads it' in _reason(out)
+
+
+def test_hook_allows_deletes_reads_and_flag_values(leak):
+    _git(leak, 'branch', 'gone')
+    _git(leak, 'tag', 'old')
+    for cmd in (
+        'git branch -D gone && git push origin --delete gone',
+        'git tag -d old && git push origin :refs/tags/old',
+        'git -C "$WT" status',
+        'gh -R "$REPO" pr view 1',
+        'git merge-tree --write-tree master master && git show-index < /dev/null; git status',
+    ):
+        assert _run_hook(cmd, leak) == {}, cmd
+    assert 'could not run' in _reason(_run_hook('git mv -f a.txt b.txt && gh pr comment 1 --body-file b.txt', leak))
+
+
+def test_hook_stays_fast_on_json_bodies_braces_and_globs(leak):
+    import time
+
+    finding = '{' + ', '.join(f'"k{i}": "v{i}"' for i in range(12)) + '}'
+    body = '[' + ', '.join([finding] * 5) + ']'
+    cases = (
+        f'gh pr comment 1 --body "$(cat <<\'EOF\'\n{body}\nEOF\n)"',
+        f"gh api repos/o/r/issues/1/comments -f body='{body}'",
+        "git commit --allow-empty -m \"$(cat <<'EOF'\n{" + 'word, ' * 40000 + '\nEOF\n)"',
+        "cat > f.txt <<'EOF'\n" + '[' * 40000 + '\nEOF',
+    )
+    for cmd in cases:
+        start = time.monotonic()
+        assert _decision(_run_hook(cmd, leak)) != 'deny', cmd[:60]
+        assert time.monotonic() - start < 5, cmd[:60]
+
+
+def test_scan_skips_a_changed_image(repo):
+    png = b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\n'
+    (repo / 'shot.png').write_bytes(png + b'\x00\x01\n' * 3)
+    _git(repo, 'add', 'shot.png')
+    _git(repo, 'commit', '-qm', 'shot')
+    (repo / 'shot.png').write_bytes(png + b'\x00\x01\n' * 3 + b'\x00' + FAKE_EMAIL.encode() + b'\n')
+    _git(repo, 'add', 'shot.png')
+    assert 'shot.png' not in _reason(_run_hook('git commit -m x', repo))
+
+
+def test_hook_scans_what_push_config_and_refspec_patterns_send(leak):
+    _git(leak, 'tag', '-a', 'v1', '-m', f'note {FAKE_EMAIL}')
+    assert '<tag v1 message>' in _reason(_run_hook("git push origin 'refs/tags/*'", leak))
+    assert 'l.txt:1: phone' in _reason(_run_hook('git push origin :', leak))
+    _git(leak, 'config', 'remote.origin.mirror', 'true')
+    assert 'l.txt:1: phone' in _reason(_run_hook('git push origin', leak))
+    _git(leak, 'config', '--unset', 'remote.origin.mirror')
+    _git(leak, 'config', 'remote.origin.push', 'refs/heads/leaky')
+    assert 'l.txt:1: phone' in _reason(_run_hook('git push origin', leak))
+    _git(leak, 'config', '--unset', 'remote.origin.push')
+    _git(leak, 'config', 'push.default', 'matching')
+    assert 'l.txt:1: phone' in _reason(_run_hook('git push origin', leak))
+
+
+def test_hook_scans_a_release_from_a_tag_made_in_the_line(leak):
+    reason = _reason(_run_hook('git tag -a v9 -F leak.md && gh release create v9 --notes-from-tag', leak))
+    assert 'leak.md:1: email' in reason
+    assert 'could not run' in _reason(_run_hook('git tag -a v9 -m "$N" && gh release create v9 --notes-from-tag', leak))
+
+
+def test_hook_parser_and_scanner_edges(leak, tmp_path):
+    (leak / 'list.json').write_text('["not a blob"]')
+    for cmd in (
+        'git commit --allow-empty -m "say \\"hi\\" \\$5 \\\\ \\\nnext"',
+        'case "$x" in a) git status;; b|c) git status;; esac',
+        'gh api repos/o/r/git/blobs --input list.json',
+        'echo a | xargs git log && git status',
+    ):
+        assert _run_hook(cmd, leak) == {}, cmd
+    assert 'leak.md:1: email' in _reason(_run_hook('gh pr comment 1 --body "$(cat < leak.md)"', leak))
+    for cmd in (
+        'echo /tmp | cd; gh pr comment 1 --body-file leak.md',
+        'echo ' + '$(echo ' * 20 + 'x' + ')' * 20 + ' && git status',
+    ):
+        assert 'could not run' in _reason(_run_hook(cmd, leak)), cmd[:40]
+    hook = _hook_with_denylist(tmp_path, 'acmeco')
+    (hook.parent / 'gh_flags.json').write_text('{')
+    assert 'gh_flags.json' in _reason(_run_hook('gh pr comment 1 --body fine', leak, hook=hook))
