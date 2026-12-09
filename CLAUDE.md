@@ -202,14 +202,23 @@ under `.claude/` (review reports, investigations, plans, UAT runs, worktrees, `s
     real endpoint. Publishes screenshots to the PR, or stays local with no PR.
 - **Tools** (`.claude/tools/`, standard library only): `post_pr_review.py` (one review with inline comments,
   `CLAUDE SAYS:` prefix, dry-run first), `pr_review_stamp.py` (reviewed-commit stamp in the PR body), `pii_scan.py`
-  and `pii_guard_hook.py` (below). `uv run pytest .claude/tools/test_pii_scan.py` tests the scanner and the hook.
+  and `pii_guard_hook.py` (below). `uv run pytest .claude/tools` tests the scanner, the hook (also
+  under the system `python3` with `HOOK_PYTHON=/usr/bin/python3`), the review poster, the stamp and `celery_compat.py`.
   CI does not run it, because `testpaths` is `tests`.
 
 **Deploy questions.** Every plan answers each with yes or no, plus the detail:
 
-1. Schema change? A revision in `migrations/versions/`, safe for the old worker and dispatcher code.
-2. Celery or queued-job compatibility? Old tasks and `JobPayload` entries reach the new code.
-3. Caller contract change? Routes, models, status codes or auth, with an impact statement for TC2.
+1. Schema change? A revision in `migrations/versions/`, safe for the old web and worker code on the new schema, and
+   for the new worker code on the old schema. Only web runs `make migrate`, as its pre-deploy command. The dispatcher
+   uses Redis only.
+2. Celery or queued-job compatibility? Old tasks and `JobPayload` entries reach the new code. The old dispatcher and
+   worker also still run during a deploy. The old dispatcher acks and drops a job that names a task it does not know,
+   and an old worker fails a call with a keyword argument it does not know. So a release may add a task or an optional
+   parameter, but no producer sends it until the next release, unless the PR body shows that no old worker or
+   dispatcher can receive it. Renamed Redis keys in `chronos/tasks/queue.py`, or a changed `task_routes` or queue
+   name, strand queued jobs.
+3. Caller contract change? Routes, models, status codes or auth, and the auto-disable callback that
+   `_notify_endpoint_disabled` posts to TC2 or Bobbin, with an impact statement for TC2 (and Bobbin).
 4. Outbound webhook change? Payload, signature, headers, `User-Agent`, retries or auto-disable.
 5. New setting? Its env var and which of web, worker and dispatcher needs it.
 
@@ -229,13 +238,14 @@ screenshots or saved reports. Use ids (`<endpoint_id>`, `<branch_id>`, log ids, 
 (`https://example.com/hook`, `foobar@example.org`), and quote the minimum in the terminal too. Every subagent brief
 restates this rule.
 
-`.claude/tools/pii_scan.py` enforces part of it. A PreToolUse hook in `.claude/settings.json` scans the staged diff
-before `git commit`, the outgoing commits before `git push`, and the command text and body files before `gh pr`,
-`gh issue` and `gh api` writes. It blocks on a hit, or when the scan cannot run. `post_pr_review.py` scans every
-comment before posting, and `/full-review` treats a hit as a BLOCKER. The scan recognises addresses, phone-number
-shapes, key shapes, hosting hostnames, URLs whose host is not a placeholder, local or allowlisted host, and
-`api_key`-shaped values, plus literal terms from an optional gitignored `.claude/pii-denylist.txt`. It cannot recognise
-a customer name on its own, so the written rule still applies in full.
+`.claude/tools/pii_scan.py` enforces part of it. A PreToolUse hook in `.claude/settings.json` parses each Bash
+command as the shell will. It scans the staged diff and message before `git commit`, every commit a `git push` sends
+(each pushed ref, not only the current branch), and the command text and files before any `gh` command that is not
+read-only. It blocks on a hit, when the scan cannot run, and when a flag takes its text from a variable or command it
+cannot see. `post_pr_review.py` scans the exact review it sends, and `/full-review` treats a hit as a BLOCKER. The
+scan recognises addresses, phone-number shapes, key shapes, hosting hostnames, URLs whose host is not a placeholder,
+local or allowlisted host, and `api_key`-shaped values, plus literal terms from an optional gitignored
+`.claude/pii-denylist.txt`. It cannot recognise a customer name on its own, so the written rule still applies in full.
 
 ## Updating CLAUDE.md
 
