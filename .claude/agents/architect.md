@@ -98,13 +98,20 @@ per-branch Redis lists (`chronos/tasks/queue.py`) reach the new dispatcher.
   on a `.task(...)` decorator or an `apply_async` call, moves tasks too. So does a key built inline
   while the constants stay, a queue name held in a constant that changes, a setting read through
   `config_from_object`, or a `-Q` or `-b` change in
-  `Procfile` or `Makefile` (production starts the worker with `make run-worker`). A change strands the
-  jobs already queued under the old names, and backpressure reads an empty list.
+  `Procfile` or `Makefile`. A change strands the jobs already queued under the old names, and
+  backpressure reads an empty list.
 - The broker and the `cache` client must use the same Redis db: `get_celery_queue_length` reads
-  `LLEN celery` through `cache` (`chronos/worker.py:56`, `chronos/tasks/queue.py`). Moving either one
-  (`broker=`, `broker_url`, `broker_read_url`, `broker_write_url`, `-b`, `CELERY_BROKER_URL`, or the
-  `cache` URL) strands what is queued in the old db, and the length then reads that old db: 0 when it
-  was empty, so backpressure never pauses, or the old backlog, so the loop sleeps on every pass.
+  `LLEN celery` through `cache` (`chronos/worker.py:56`, `chronos/tasks/queue.py`).
+  - Moving the broker (`broker=`, `broker_url`, `-b`, or the `CELERY_BROKER_URL` variable) strands
+    the tasks queued in the old db, and the length still reads the old db, so it never falls. Below
+    `dispatcher_max_celery_queue` backpressure never pauses. At or above it, the loop sleeps on every
+    pass. A plain `BROKER_URL` variable does the same for the `celery` command only, so it parts web
+    (uvicorn) from the worker and the dispatcher.
+  - Moving one direction (`broker_read_url`, `broker_write_url`, or the `CELERY_BROKER_READ_URL` and
+    `CELERY_BROKER_WRITE_URL` variables) parts the producers from the workers: new tasks go to a db
+    that no worker reads.
+  - Moving the `cache` URL strands the per-branch job lists in the old db, and the length reads the
+    new db, where no task is queued: 0, so backpressure never pauses.
 - A `priority=` of 3 or more on a call, or a `task_default_priority` of 3 or more, puts tasks on their
   own Redis list (`celery` plus a separator and 3, 6 or 9: `PRIORITY_STEPS` and `_q_for_pri` in
   `kombu/transport/redis.py`). A worker still runs the tasks on those lists, but `LLEN celery` does
@@ -185,7 +192,7 @@ Any change needs an "Outbound webhooks" statement in the PR body. Missing: BLOCK
   `JobQueue._ACK_SCRIPT`). So two loops can send the same job twice, and the second ack can then
   drop the next job unsent. In a local run of two loops over 3,000 jobs in 3 branch lists, 817 jobs
   were sent twice and 814 never. A change to the start countdown, to the dispatcher's concurrency
-  (`-c 1` in `Procfile`), to the loop task's `acks_late`, to `worker_prefetch_multiplier`, to
+  (`-c 1` in `Procfile` and `Makefile`), to the loop task's `acks_late`, to `worker_prefetch_multiplier`, to
   `broker_transport_options` or to the peek, send, ack order needs a statement in the PR body on how
   the old and new loops behave.
 

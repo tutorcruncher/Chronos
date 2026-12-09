@@ -51,19 +51,19 @@ INTERPRETER = re.compile(r'^(?:python[\d.]*|node|nodejs|ruby|perl|php|deno|bun|o
 RUNS_PROCESS = re.compile(
     r'\b(?:subprocess\.\w|(?:import|from)\s+subprocess\b|__import__\s*\(\s*[\'"]subprocess|'
     r'os\.(?:system|popen|exec\w*|spawn\w*|posix_spawn\w*)\s*\(|pty\.spawn|'
-    r'create_subprocess_\w+|pexpect\.|child_process|(?:exec|execFile|spawn)(?:Sync)?\s*\(|execa\s*\(|Popen\s*\(|'
+    r'create_subprocess_\w+|pexpect\.|child_process|(?:exec|execFile|spawn)(?:Sync)?\(|execa\s*\(|Popen\s*\(|'
     r'IO\.popen|Open3\.|(?:shell_exec|passthru|proc_open|popen)\s*\(|Bun\.(?:spawn|\$)|Deno\.(?:Command|run)\b|'
     r'do shell script)'
-    r"|\b(?:system|exec)\s*[(\"']"
+    r"|\b(?:system|exec)(?:\(|\s+[\"'])"
 )
 # perl, ruby and php also run a command in backticks, qx() or %x(); awk pipes to one
 RUNS_PROCESS_BY = {
-    'perl': re.compile(r'`\s*(?:[\w./-]*/)?(?:git|gh)\b|\bqx\b' r"|\bopen\b[^;]*(?:\|\s*[\"']|[\"']-?\|)"),
+    'perl': re.compile(r'`\s*(?:[\w./-]*/)?(?:git|gh)\b|\bqx\b' r"|\bopen\b[^;]{0,500}?(?:\|\s*[\"']|[\"']-?\|)"),
     'ruby': re.compile(r'`\s*(?:[\w./-]*/)?(?:git|gh)\b|%x'),
     'php': re.compile(r'`\s*(?:[\w./-]*/)?(?:git|gh)\b'),
     'awk': re.compile(r"\|\s*getline|\|\s*[\"']"),
 }
-GIT_NAME = re.compile(r"(?:^|[\s'\"`(\[{<,/])(?:git|gh)(?=$|[\s'\"`)\]}>,;|])")
+GIT_NAME = re.compile(r"(?:^|[\s'\"`(\[{<,/|])(?:git|gh)(?=$|[\s'\"`)\]}>,;])")
 # Run the program named in a variable: PAGER='git push' git log
 PROGRAM_ENV = {
     'PAGER', 'GIT_PAGER', 'MANPAGER', 'EDITOR', 'VISUAL', 'GIT_EDITOR', 'GIT_SEQUENCE_EDITOR', 'GIT_SSH_COMMAND',
@@ -657,6 +657,34 @@ def scan_file(path: Path, denylist: list[str]) -> list:
     return pii_scan.scan_text(_decode(blob), f'{path} (decoded)', denylist)
 
 
+# wrapper options whose value is the next word
+WRAPPER_VALUE_OPTIONS = {'-u', '-g', '-U', '-C', '-D', '-h', '-p', '-s', '-k', '--signal', '--kill-after', '-n', '-c'}
+# the option that gives each interpreter its program as the next word
+CODE_FLAGS = {
+    'python': ('-c',), 'node': ('-e', '-p', '--eval', '--print'), 'nodejs': ('-e', '-p', '--eval', '--print'),
+    'ruby': ('-e',), 'perl': ('-e', '-E'), 'php': ('-r',), 'deno': ('eval',), 'bun': ('-e', '--eval'),
+    'osascript': ('-e',), 'awk': (),
+}  # fmt: skip
+
+
+def _program_words(kind: str, args: list[str]) -> tuple[list[str], bool]:
+    """The words that hold an interpreter's program, and whether it reads the program from stdin.
+    `python3 -c CODE`, `perl -e CODE`, `awk 'PROGRAM' file`; `python3 -` or a bare `python3` reads stdin;
+    a script file is not read."""
+    flags = CODE_FLAGS.get(kind, ())
+    code = [args[i + 1] for i in range(len(args) - 1) if args[i] in flags]
+    code += [a[2:] for a in args if len(a) > 2 and a[:2] in flags]  # perl -e'...'
+    if code or (kind == 'python' and '-m' in args):
+        return code, False
+    if kind == 'awk':
+        rest = [
+            a for i, a in enumerate(args) if not a.startswith('-') and (i == 0 or args[i - 1] not in ('-F', '-v', '-f'))
+        ]
+        return rest[:1], False
+    positional = [a for a in args if not a.startswith('-') or a == '-']
+    return [], not positional or positional[0] == '-'
+
+
 def _command_name(text: str) -> str:
     """The command a word runs: `/usr/bin/git` -> `git`; `GIT` -> `git`, as macOS finds it on a disk that
     ignores case. `eval` is a builtin, so only an exact `eval` runs it."""
@@ -672,10 +700,10 @@ def _runs_a_search(words: list[Word]) -> bool:
     while i < len(names) and (
         names[i] in WRAPPERS or names[i].startswith('-') or names[i].isdigit() or ASSIGNMENT.match(names[i])
     ):
-        i += 1
+        i += 2 if names[i] in WRAPPER_VALUE_OPTIONS else 1
     if i >= len(names):
         return False
-    if names[i] in ARG_COMMANDS:
+    if names[i] in ARG_COMMANDS and names[i] != 'man':  # `man -P` runs its pager
         return True
     if names[i] == 'xargs':
         return next((n for n in names[i + 1 :] if not n.startswith('-')), '') in ARG_COMMANDS
@@ -729,8 +757,7 @@ class Scanner:
         self.branch = False  # the current command is in a conditional branch or a loop
         self.cond_depth = 0  # how many if, while, until, for, select or case bodies the command is inside
         self.cd_in_chain: set[tuple] = set()  # scopes whose `a && cd x` holds only until the && chain ends
-        self.in_pipe = False  # the next command reads the pipe of the one before
-        self.pipe_start = 0  # where the current pipeline's words start in `decoded`
+        self.plain: list[str] = []  # each word and heredoc of the line as written, for interpreter programs
         self.decoded: list[str] = []  # the words as the shell reads them: quotes joined, $'..' decoded, braces
         self.next_scope = 0
         self.cache: dict[tuple, object] = {}
@@ -895,20 +922,23 @@ class Scanner:
     def scan(self, commands: list[Command], scope: tuple, depth: int) -> None:
         if depth > MAX_DEPTH:
             raise ScanError('commands nested too deeply to check')
-        outer = self.in_pipe, self.pipe_start
-        self.in_pipe = False
-        for cmd in commands:
+        for i, cmd in enumerate(commands):
             full = scope + cmd.scope
-            if not self.in_pipe:
-                self.pipe_start = len(self.decoded)
-            start, self.in_pipe = self.pipe_start, False
             self.scan_command(cmd, full, depth)
-            self.pipe_start, self.in_pipe = start, cmd.piped and not cmd.pipe_last
-            if cmd.after not in ('&&', '||') and full in self.cd_in_chain:
-                # `a && cd x; git push`: when a fails, the push runs where the shell was
-                self.cd_in_chain.discard(full)
-                self.cwd_by_scope[full] = None
-        self.in_pipe, self.pipe_start = outer
+            after = commands[i + 1] if i + 1 < len(commands) else None
+            # `a && cd x || exit 1` stops the line when the cd did not run; `|| (exit 1)` only ends a subshell
+            stops = (
+                cmd.after == '||'
+                and after is not None
+                and after.scope == cmd.scope
+                and [w.text for w in after.words[:1]] in (['exit'], ['return'])
+            )
+            if cmd.after != '&&' and not stops:
+                # `a && cd x; git push`, `a && cd x || echo; git push`, `a && cd x && (true); git push`: when a
+                # fails, the push runs where the shell was
+                for chain in [c for c in self.cd_in_chain if full[: len(c)] == c]:
+                    self.cd_in_chain.discard(chain)
+                    self.cwd_by_scope[chain] = None
 
     def scan_command(self, cmd: Command, scope: tuple, depth: int) -> None:
         cwd = self.cwd(scope)
@@ -920,6 +950,7 @@ class Scanner:
         for raw in cmd.expansions():
             if m := re.match(r'\$\{(\w+):{0,2}=', raw):  # ${B:=...} assigns B
                 self.vars[m.group(1)] = None
+        self.plain += [w.text for w in cmd.words + cmd.herestrings] + [h.body for h in cmd.heredocs]
         for w in cmd.words + cmd.herestrings:
             self.decoded += _brace_variants(w.text)
         self.decoded += [h.body.replace('\\\n', '') for h in cmd.heredocs]
@@ -1019,20 +1050,26 @@ class Scanner:
         head = words if k is None else words[:k]  # `gh pr create --title node` names no interpreter
         interpreter = next((i for i, w in enumerate(head) if INTERPRETER.match(os.path.basename(w.text))), None)
         if interpreter is not None:
-            program = [w.text for w in words[interpreter + 1 :]] + [h.body for h in cmd.heredocs]
-            program += [w.text for w in cmd.herestrings]
-            if cmd.piped:  # `cat <<'EOF' | python3 -`: the program may be text an earlier command wrote
-                program += self.decoded[self.pipe_start :]
-            program += [''.join(program), '\n'.join(program)]  # `printf '%s' 'import os; os.sys' 'tem(...)'`
             kind = re.sub(r'^[gmn](?=awk)|[\d.]+$', '', os.path.basename(words[interpreter].text))
+            code, stdin = _program_words(kind, [w.text for w in words[interpreter + 1 :]])
+            program = code + [h.body for h in cmd.heredocs] + [w.text for w in cmd.herestrings]
+            if stdin:
+                # `printf '%s' 'import os; os.sys' 'tem(...)' | python3`: the program is text the line wrote
+                # before, maybe across words, in a `{ ...; }` group, or through `| (python3 -)` or `| eval`
+                program += [''.join(self.plain), '\n'.join(self.plain)]
             extra = RUNS_PROCESS_BY.get(kind)
             if any((RUNS_PROCESS.search(t) or (extra and extra.search(t))) and GIT_NAME.search(t) for t in program):
                 raise ScanError(
                     f'`{os.path.basename(words[interpreter].text)}` runs a program that starts git or gh, which the '
                     'hook cannot check; run git or gh directly'
                 )
-        if name == 'man' and any(w.text.startswith(('-P', '--pager')) for w in args):
+        if any(os.path.basename(w.text) == 'man' for w in words) and any(
+            w.text.startswith(('-P', '--pager')) for w in words
+        ):
             raise ScanError('`man -P` runs a pager command the hook cannot check')
+        for w in words[1:]:
+            if ASSIGNMENT.match(w.text):  # env MANPAGER=... man ls
+                self.check_program_env(w, cwd)
         if k is None:
             # `grep "git push"` and `xargs grep "git push"` search for text; an interpreter was checked above
             searches = _runs_a_search(words)
@@ -1041,8 +1078,9 @@ class Scanner:
                 texts = [self.resolve(w, cwd) for w in args]
                 if None in texts:
                     raise ScanError('`trap` runs a command the hook cannot resolve')
-                if texts and re.search(r'(?:^|[\s;&|(])(?:eval|source|\.|bash|sh|zsh)\s', texts[0] + ' '):
-                    raise ScanError('`trap` runs a shell or eval the hook cannot check')
+                action = texts[1:2] if texts[:1] == ['--'] else texts[:1]
+                if action and not action[0].startswith('-'):  # `trap -p`, `trap - EXIT` run nothing
+                    self.check_trap(action[0], cwd, depth)
             if interpreter is None and not searches and any(GIT_TEXT.search(t) for t in texts):
                 raise ScanError(
                     f'`{name}` is given a git or gh command as text, which the hook cannot check; run it directly'
@@ -1086,6 +1124,17 @@ class Scanner:
     def redirects_git(self, w: Word) -> bool:
         m = ASSIGNMENT.match(w.text)
         return bool(m) and (m.group(1) in GIT_REDIRECT_ENV or m.group(1).startswith('GIT_CONFIG'))
+
+    def check_trap(self, text: str, cwd: Path | None, depth: int) -> None:
+        """`trap 'rm -rf "$T"' EXIT` is fine; a trap that runs git, gh, eval, a shell, `source`, or a command
+        whose name the hook cannot resolve runs after everything the hook checked, so it is refused."""
+        for c in parse(text, depth + 1):
+            words = [w for w in c.words if w.text not in RESERVED and not ASSIGNMENT.match(w.text)]
+            if not words:
+                continue
+            name = self.resolve(words[0], cwd)
+            if name is None or _command_name(name) in {'git', 'gh', 'eval', 'source', '.'} | SHELLS:
+                raise ScanError('`trap` runs git, gh, a shell or eval at exit, which the hook cannot check')
 
     def check_program_env(self, w: Word, cwd: Path | None) -> None:
         """`GIT_EDITOR='git push; true'`: git or gh would run the program the variable names."""
@@ -1434,6 +1483,8 @@ class Scanner:
                 sources.append('--glob=' + (src if src.startswith('refs/') else 'refs/heads/' + src))
                 if src.startswith('refs/tags/'):
                     tags.add('*')
+                elif any(r == self.repo(cwd) and k == 'branch' for (r, _), (k, _, _) in self.ref_alias.items()):
+                    sources.append('HEAD')  # a branch this line made from a detached HEAD
             else:
                 if (self.repo(cwd), src) in self.ref_alias:
                     _, error, tag_hits = self.ref_alias[(self.repo(cwd), src)]

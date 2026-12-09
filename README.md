@@ -94,6 +94,8 @@ To set up the Chronos system in render follow these steps:
     * redis_url
 9. Set `logfire_token` and `sentry_dsn` on the web, worker and dispatcher services: each process reports
    its own errors and alerts (the dispatcher's late-job alert, the worker's "Queue is too long")
+10. Set `tc2_shared_key` on the worker service too, and optionally `tc2_endpoint_disabled_url` there: the
+    worker posts the auto-disable callback to that URL with `tc2_shared_key` as its Bearer token
 
 # Bobbin webhooks
 

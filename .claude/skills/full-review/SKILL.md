@@ -72,8 +72,9 @@ say. With no PR, a gate that checks the body records the section the body will n
    the broker URLs, the cache client's URL) set as a keyword, an attribute, `|=`, `del`, a subscript, a
    dict key, `setattr` or a method call; every `queue=`, `exchange=`, `routing_key=` and `priority=`
    keyword; and the queue `queue.py` measures. Not seen: a key built inline, a value held in a name, a
-   setting read through `config_from_object`, `-Q` or `-b` in `Procfile` or `Makefile`, and
-   `CELERY_BROKER_URL`. The architect checks those. Each `FAIL` line is a BLOCKER unless the PR
+   setting read through `config_from_object`, `-Q` or `-b` in `Procfile` or `Makefile`, and the
+   `CELERY_BROKER_URL`, `CELERY_BROKER_READ_URL`, `CELERY_BROKER_WRITE_URL` and `BROKER_URL`
+   variables. The architect checks those. Each `FAIL` line is a BLOCKER unless the PR
    body's `Celery and queue compatibility` section explains how old and new code coexist.
 3. **Caller contract.** If the diff touches `chronos/views/` or `chronos/pydantic_schema/` in a way
    a caller can observe (route, model field, status code, auth), or changes `_notify_endpoint_disabled`

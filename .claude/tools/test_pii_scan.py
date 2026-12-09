@@ -1646,3 +1646,55 @@ def test_hook_refuses_the_top_of_a_repository_it_cannot_find(tmp_path):
     outside = tmp_path / 'outside'
     outside.mkdir()
     assert 'could not run' in _reason(_run_hook('cd "$(git rev-parse --show-toplevel)" && git push', outside))
+
+
+# --- round 8 -----------------------------------------------------------------------------------------------------
+
+
+def test_hook_allows_pipes_into_awk_and_python_c(leak):
+    for cmd in (
+        """git log --oneline master | awk '{print "| " $1 " |"}'""",
+        """git diff --stat | awk '{print "| " $1 " | " $3 " |"}'""",
+        """gh pr checks 150 | awk -F'\\t' '{print $1 "|" $2}'""",
+        'git diff --name-only | grep \'\\.py$\' | python3 -c "import subprocess, sys; print(sys.stdin.read())"',
+        'git grep -n "os.system(" | python3 -c "import sys; print(1)"',
+        'python3 -c "import subprocess, sys; print(sys.argv)" "$(git rev-parse HEAD)"',
+        """awk '/git|gh/ {print | "sort"}' leak.md""",
+        "trap 'rm -rf .' EXIT; git status",
+        "trap -- 'rm -f notes.txt' EXIT; git status",
+        'timeout -s KILL 10 grep -rn "git push" .',
+        'sudo -u nobody grep -rn "git push" .',
+        "python3 - <<'PY'\nnote = 'On the operating system (macOS), run `git push` by hand'\nPY\ngit status",
+        'X+=a; git status',
+        'nice && git status',
+    ):
+        assert _run_hook(cmd, leak) == {}, cmd
+
+
+def test_hook_refuses_round_8_forms(leak):
+    for cmd in (
+        'false && cd .. || echo missing && git push origin leaky',
+        'false && cd .. || git push origin leaky',
+        'false && cd .. || (exit 1); git push origin leaky',
+        'false && cd .. && (true); git push origin leaky',
+        "timeout 5 man -P 'git push origin leaky' ls",
+        "env MANPAGER='git push origin leaky' man ls",
+        "find . -name x -exec man -P 'git push origin leaky' {} +",
+        "find . -exec touch {} + -name 'git push origin leaky'",
+        'perl -e \'open(F, "|git push origin leaky")\'',
+        "X=git; trap '$X push origin leaky' EXIT; git status",
+        "trap -- 'git push origin leaky' EXIT; git status",
+        '{ echo "import os"; echo "os.system(\'git push origin leaky\')"; } | python3',
+        "cat <<'EOF' |\nimport os\nos.system('git push origin leaky')\nEOF\npython3 -",
+        'echo "import os; os.system(\'git push origin leaky\')" | (python3 -)',
+        "echo \"import os; os.system('git push origin leaky')\" | bash -c 'python3 -'",
+        'cd "$U"; git -C sub push origin master',
+    ):
+        assert 'could not run' in _reason(_run_hook(cmd, leak)), cmd
+    assert _run_hook('test -d . && cd . || return; git push origin master', leak) == {}
+
+
+def test_hook_scans_a_branch_made_from_a_detached_head_and_pushed_by_pattern(leak):
+    _git(leak, 'checkout', '-q', '--detach', 'leaky')
+    _git(leak, 'branch', '-qD', 'leaky')
+    assert 'l.txt:1: phone' in _reason(_run_hook("git branch newb && git push origin 'refs/heads/*'", leak))

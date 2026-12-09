@@ -37,8 +37,8 @@ It checks old work reaching new code. New work reaching old code (a new task, or
 an old worker does not know) is the deploy question the architect answers; this gate cannot see it. Nor can
 it see a Redis key built inline (`f'jobs:{x}'`) while the constants stay the same, a value held in a name
 (`queue=SEND_QUEUE` with the constant changed), a module-level setting read through `config_from_object`,
-a `-Q` or `-b` change in `Procfile` or `Makefile`, or a `CELERY_BROKER_URL` variable: the architect checks
-those.
+a `-Q` or `-b` change in `Procfile` or `Makefile`, or a `CELERY_BROKER_URL`, `CELERY_BROKER_READ_URL`,
+`CELERY_BROKER_WRITE_URL` or `BROKER_URL` variable: the architect checks those.
 """
 
 from __future__ import annotations
@@ -291,11 +291,16 @@ def compare(old: dict[str, str], new: dict[str, str]) -> list[str]:
                     f'{k} changed: a priority of 3 or more moves tasks to a list that llen(celery) does not count'
                 )
             elif k in BROKER_SETTINGS:
-                what = 'the cache client URL' if k == 'cache_url' else k
-                problems.append(
-                    f'{what} changed: queued tasks and jobs stay in the old Redis db, and llen(celery) through the '
-                    'cache client reads a db the broker no longer uses'
-                )
+                if k == 'cache_url':
+                    problems.append(
+                        'the cache client URL changed: the per-branch job lists stay in the old Redis db, and '
+                        'llen(celery) reads a db with no tasks'
+                    )
+                else:
+                    problems.append(
+                        f'{k} changed: queued tasks stay in the old Redis db, and llen(celery) through the cache '
+                        'client still reads it'
+                    )
             elif k == 'broker_transport_options':
                 problems.append(f'{k} changed: a key prefix moves the queues, a visibility_timeout changes restores')
             else:

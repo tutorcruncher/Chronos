@@ -100,7 +100,7 @@ CORS: in production, origins are beta or secure TutorCruncher; in `dev_mode`, `*
 ## Running the Project
 
 - **Local**: `make install-dev`, set `.env` (e.g. `pg_dsn`, `test_pg_dsn`, `dev_mode=True`), `make reset-db`, `make run-server-dev`, `make run-worker`, and `make run-dispatcher` (round-robin is on by default; without the dispatcher, queued TC2 webhooks are never sent).
-- **Production (e.g. Render)**: Web and worker (and dispatcher) as separate services; build `make install`, start with `make run-server` / `make run-worker` / `make run-dispatcher`. Environment: `HOST`, `PORT`, `pg_dsn`, `redis_url`, `tc2_shared_key`, `logfire_token`, etc.
+- **Production (e.g. Render)**: Web and worker (and dispatcher) as separate services; build `make install`, start with the `Procfile` commands or the `make run-server` / `make run-worker` / `make run-dispatcher` targets (the `make` targets log at `info`, the `Procfile` at `error`, and the worker concurrency differs). Environment: `HOST`, `PORT`, `pg_dsn`, `redis_url`, `tc2_shared_key`, `logfire_token`, etc.
 
 ## Testing
 
