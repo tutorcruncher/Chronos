@@ -1587,3 +1587,62 @@ def test_hook_allows_interpreter_programs_that_only_name_git(leak):
     ):
         assert _run_hook(cmd + '\ngit status', leak) == {}, cmd
     assert 'could not run' in _reason(_run_hook("perl -e 'print qx(git push origin leaky)'", leak))
+
+
+# --- round 7 -----------------------------------------------------------------------------------------------------
+
+
+def test_hook_allows_searches_past_wrappers_and_find_exec(leak):
+    for cmd in (
+        'find . -name \'*.md\' -exec grep -l "git push" {} +',
+        'timeout 10 grep -rn "git push" .',
+        'nice grep -rn "gh pr create" .',
+        'env LC_ALL=C grep -rn "git push" .',
+        'case y in y) echo y;; esac; cd . && git push origin master',
+        'git commit --allow-empty -m "Stop using subprocess.run for git calls" && git log -1 | python3 -c "print(1)"',
+        'echo "use subprocess.run to call git" > notes.txt; ls | python3 -c "print(1)" && git status',
+    ):
+        assert _run_hook(cmd, leak) == {}, cmd
+
+
+def test_hook_refuses_more_ways_an_interpreter_or_variable_starts_git(leak):
+    for cmd in (
+        "perl -e 'print qx{git push origin leaky}'",
+        "ruby -e 'puts %x{git push origin leaky}'",
+        "ruby -e 'puts %x(git push origin leaky)'",
+        'perl -e \'open(F, "git push origin leaky |"); print <F>\'',
+        'awk \'BEGIN { "git push origin leaky" | getline x }\'',
+        "python3 -c \"__import__('subprocess').run(['git', 'push'])\"",
+        "python3 -c \"import os; os.posix_spawnp('git', ['git', 'push'], {})\"",
+        'printf \'%s\' "import os; os.sys" "tem(\'git push origin leaky\')" | python3',
+        "export GIT_EDITOR='git push origin leaky; true'; git commit --amend",
+        "env GIT_EDITOR='git push origin leaky; true' git commit --amend",
+        'GIT_EDITOR="$E" git commit --amend',
+        "X='git push origin leaky'; trap 'eval \"$X\"' EXIT; git status",
+    ):
+        assert 'could not run' in _reason(_run_hook(cmd, leak)), cmd
+
+
+def test_hook_scans_a_branch_made_from_a_detached_head_and_pushed_by_all(leak):
+    _git(leak, 'checkout', '-q', '--detach', 'leaky')
+    _git(leak, 'branch', '-qD', 'leaky')
+    assert 'l.txt:1: phone' in _reason(_run_hook('git branch newb && git push origin --all', leak))
+
+
+def test_hook_reads_an_upper_case_git(leak):
+    assert 'l.txt:1: phone' in _reason(_run_hook('GIT push origin leaky', leak))
+
+
+def test_hook_uses_an_absolute_dash_c_and_a_cd_guarded_by_exit(leak):
+    (leak / 'sub').mkdir()
+    for cmd in (
+        f'ls sub && cd sub && pwd; git -C {leak} push origin master',
+        'test -d sub && cd sub || exit 1; git push origin master',
+    ):
+        assert _run_hook(cmd, leak) == {}, cmd
+
+
+def test_hook_refuses_the_top_of_a_repository_it_cannot_find(tmp_path):
+    outside = tmp_path / 'outside'
+    outside.mkdir()
+    assert 'could not run' in _reason(_run_hook('cd "$(git rev-parse --show-toplevel)" && git push', outside))

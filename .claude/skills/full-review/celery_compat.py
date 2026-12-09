@@ -15,7 +15,7 @@ Compares, between the two revisions:
   to the jobs already in Redis;
 - the queue and format settings (`task_routes`, `task_default_queue`, `task_queues`, `task_serializer`,
   `accept_content`, `broker_transport_options`, `task_default_exchange_type`, `task_default_priority`,
-  `broker`, `broker_url`) where
+  `broker`, `broker_url`, `broker_read_url`, `broker_write_url`, and the `Redis.from_url(...)` cache client) where
   `chronos/` sets them as a keyword, an attribute (`conf.x = ...`, `conf.x |= ...`, `del conf.x[...]`), a
   subscript (`conf['x'] = ...`, `conf.task_routes['t'] = ...`), a dict key (`**{'queue': ...}` too),
   `setattr(conf, 'x', ...)` or a method call on it (`conf.task_routes.update(...)`); every `queue=`,
@@ -37,7 +37,8 @@ It checks old work reaching new code. New work reaching old code (a new task, or
 an old worker does not know) is the deploy question the architect answers; this gate cannot see it. Nor can
 it see a Redis key built inline (`f'jobs:{x}'`) while the constants stay the same, a value held in a name
 (`queue=SEND_QUEUE` with the constant changed), a module-level setting read through `config_from_object`,
-or a `-Q` change in `Procfile` or `Makefile`: the architect checks those.
+a `-Q` or `-b` change in `Procfile` or `Makefile`, or a `CELERY_BROKER_URL` variable: the architect checks
+those.
 """
 
 from __future__ import annotations
@@ -169,8 +170,9 @@ def redis_keys(sources: dict[str, str]) -> dict[str, str]:
 QUEUE_SETTINGS = (
     'task_routes', 'task_default_queue', 'task_queues', 'task_serializer', 'accept_content', 'queue', 'exchange',
     'routing_key', 'priority', 'broker_transport_options', 'task_default_exchange_type', 'task_default_priority',
-    'broker', 'broker_url',
+    'broker', 'broker_url', 'broker_read_url', 'broker_write_url',
 )  # fmt: skip
+BROKER_SETTINGS = ('broker', 'broker_url', 'broker_read_url', 'broker_write_url', 'cache_url')
 # an exchange or routing key can send a task to no queue at all (celery/app/amqp.py)
 NO_QUEUE_SETTINGS = ('exchange', 'routing_key', 'task_default_exchange_type')
 # a priority moves a task to its own Redis list, which `llen('celery')` does not count
@@ -207,13 +209,11 @@ def queue_settings(sources: dict[str, str]) -> dict[str, str]:
                 if getattr(func, 'id', None) == 'setattr' and len(node.args) == 3:  # setattr(conf, 'x', value)
                     if isinstance(node.args[1], ast.Constant):
                         add(node.args[1].value, node.args[2])
+                elif isinstance(func, ast.Attribute) and func.attr == 'from_url':  # cache = Redis.from_url(...)
+                    found.setdefault('cache_url', []).extend(ast.dump(a) for a in node.args + node.keywords)
                 elif isinstance(func, ast.Attribute):  # conf.task_routes.update(...), .pop(...), ...
                     add(_setting_name(func.value), node)
             if isinstance(node, ast.keyword):
-                if node.arg is None and isinstance(node.value, ast.Dict):  # apply_async(**{'queue': 'x'})
-                    for k, v in zip(node.value.keys, node.value.values):
-                        if isinstance(k, ast.Constant):
-                            add(k.value, v)
                 add(node.arg, node.value)
             elif isinstance(node, ast.Assign):
                 for t in node.targets:
@@ -225,7 +225,7 @@ def queue_settings(sources: dict[str, str]) -> dict[str, str]:
                     add(_setting_name(t), t)
             elif isinstance(node, ast.Dict):
                 for k, v in zip(node.keys, node.values):
-                    if isinstance(k, ast.Constant):  # a route's 'queue', or options passed as **OPTIONS
+                    if isinstance(k, ast.Constant):  # a route's 'queue', **{'queue': ...}, or **OPTIONS
                         add(k.value, v)
             elif path == QUEUE_PATH and isinstance(node, ast.Call) and getattr(node.func, 'attr', None) == 'llen':
                 found.setdefault('llen', []).extend(ast.dump(a) for a in node.args)
@@ -287,11 +287,14 @@ def compare(old: dict[str, str], new: dict[str, str]) -> list[str]:
             elif k in NO_QUEUE_SETTINGS:
                 problems.append(f'{k} changed: a task may reach no queue at all, and is lost')
             elif k in PRIORITY_SETTINGS:
-                problems.append(f'{k} changed: tasks move to a priority list that llen(celery) does not count')
-            elif k in ('broker', 'broker_url'):
                 problems.append(
-                    f'{k} changed: queued tasks stay on the old broker, and llen(celery) through the cache client '
-                    'may read another Redis db'
+                    f'{k} changed: a priority of 3 or more moves tasks to a list that llen(celery) does not count'
+                )
+            elif k in BROKER_SETTINGS:
+                what = 'the cache client URL' if k == 'cache_url' else k
+                problems.append(
+                    f'{what} changed: queued tasks and jobs stay in the old Redis db, and llen(celery) through the '
+                    'cache client reads a db the broker no longer uses'
                 )
             elif k == 'broker_transport_options':
                 problems.append(f'{k} changed: a key prefix moves the queues, a visibility_timeout changes restores')

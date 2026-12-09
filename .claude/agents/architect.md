@@ -97,16 +97,19 @@ per-branch Redis lists (`chronos/tasks/queue.py`) reach the new dispatcher.
   `chronos/tasks/queue.py` measures). A `task_default_queue` or `task_queues` setting, or a `queue=`
   on a `.task(...)` decorator or an `apply_async` call, moves tasks too. So does a key built inline
   while the constants stay, a queue name held in a constant that changes, a setting read through
-  `config_from_object`, or a `-Q` change in
+  `config_from_object`, or a `-Q` or `-b` change in
   `Procfile` or `Makefile` (production starts the worker with `make run-worker`). A change strands the
   jobs already queued under the old names, and backpressure reads an empty list.
 - The broker and the `cache` client must use the same Redis db: `get_celery_queue_length` reads
-  `LLEN celery` through `cache` (`chronos/worker.py:56`, `chronos/tasks/queue.py`). A broker on
-  another db leaves the length at 0, so backpressure never pauses.
+  `LLEN celery` through `cache` (`chronos/worker.py:56`, `chronos/tasks/queue.py`). Moving either one
+  (`broker=`, `broker_url`, `broker_read_url`, `broker_write_url`, `-b`, `CELERY_BROKER_URL`, or the
+  `cache` URL) strands what is queued in the old db, and the length then reads that old db: 0 when it
+  was empty, so backpressure never pauses, or the old backlog, so the loop sleeps on every pass.
 - A `priority=` of 3 or more on a call, or a `task_default_priority` of 3 or more, puts tasks on their
   own Redis list (`celery` plus a separator and 3, 6 or 9: `PRIORITY_STEPS` and `_q_for_pri` in
-  `kombu/transport/redis.py`). A priority of 0 to 2 stays on `celery`. A worker still runs them, but `LLEN celery` does not count them, so
-  backpressure and the "Queue is too long" alert miss them. An `exchange=` with a `routing_key=`, or
+  `kombu/transport/redis.py`). A worker still runs the tasks on those lists, but `LLEN celery` does
+  not count them, so backpressure and the "Queue is too long" alert miss them. A priority of 0 to 2
+  stays on `celery`. An `exchange=` with a `routing_key=`, or
   a `task_default_exchange_type` of `fanout`, can send a task to no queue at all.
 - Task arguments are JSON (`task_serializer='json'`, `accept_content=['json']`): no datetimes, models
   or bytes. Removing `json` from `accept_content` makes the new workers drop the tasks already

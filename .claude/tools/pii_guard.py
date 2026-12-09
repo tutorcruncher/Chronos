@@ -49,7 +49,8 @@ GIT_TEXT = re.compile(
 INTERPRETER = re.compile(r'^(?:python[\d.]*|node|nodejs|ruby|perl|php|deno|bun|osascript|g?awk|mawk|nawk)$')
 # a call that starts a process, so prose that only names `system` or `exec` is not one
 RUNS_PROCESS = re.compile(
-    r'\b(?:subprocess\.\w|(?:import|from)\s+subprocess\b|os\.(?:system|popen|exec\w*|spawn\w*)\s*\(|pty\.spawn|'
+    r'\b(?:subprocess\.\w|(?:import|from)\s+subprocess\b|__import__\s*\(\s*[\'"]subprocess|'
+    r'os\.(?:system|popen|exec\w*|spawn\w*|posix_spawn\w*)\s*\(|pty\.spawn|'
     r'create_subprocess_\w+|pexpect\.|child_process|(?:exec|execFile|spawn)(?:Sync)?\s*\(|execa\s*\(|Popen\s*\(|'
     r'IO\.popen|Open3\.|(?:shell_exec|passthru|proc_open|popen)\s*\(|Bun\.(?:spawn|\$)|Deno\.(?:Command|run)\b|'
     r'do shell script)'
@@ -57,12 +58,12 @@ RUNS_PROCESS = re.compile(
 )
 # perl, ruby and php also run a command in backticks, qx() or %x(); awk pipes to one
 RUNS_PROCESS_BY = {
-    'perl': re.compile(r'`\s*(?:[\w./-]*/)?(?:git|gh)\b|\bqx\b'),
+    'perl': re.compile(r'`\s*(?:[\w./-]*/)?(?:git|gh)\b|\bqx\b' r"|\bopen\b[^;]*(?:\|\s*[\"']|[\"']-?\|)"),
     'ruby': re.compile(r'`\s*(?:[\w./-]*/)?(?:git|gh)\b|%x'),
     'php': re.compile(r'`\s*(?:[\w./-]*/)?(?:git|gh)\b'),
     'awk': re.compile(r"\|\s*getline|\|\s*[\"']"),
 }
-GIT_NAME = re.compile(r"(?:^|[\s'\"`(\[,/])(?:git|gh)(?=$|[\s'\"`),\]])")
+GIT_NAME = re.compile(r"(?:^|[\s'\"`(\[{<,/])(?:git|gh)(?=$|[\s'\"`)\]}>,;|])")
 # Run the program named in a variable: PAGER='git push' git log
 PROGRAM_ENV = {
     'PAGER', 'GIT_PAGER', 'MANPAGER', 'EDITOR', 'VISUAL', 'GIT_EDITOR', 'GIT_SEQUENCE_EDITOR', 'GIT_SSH_COMMAND',
@@ -656,6 +657,34 @@ def scan_file(path: Path, denylist: list[str]) -> list:
     return pii_scan.scan_text(_decode(blob), f'{path} (decoded)', denylist)
 
 
+def _command_name(text: str) -> str:
+    """The command a word runs: `/usr/bin/git` -> `git`; `GIT` -> `git`, as macOS finds it on a disk that
+    ignores case. `eval` is a builtin, so only an exact `eval` runs it."""
+    name = os.path.basename(text)
+    return name.lower() if name.lower() in {'git', 'gh'} | SHELLS else name
+
+
+def _runs_a_search(words: list[Word]) -> bool:
+    """Whether the command searches text: `grep "git push"`, also past wrappers (`timeout 10 grep`, `env LC_ALL=C
+    grep`) and as what `xargs` or `find -exec` runs."""
+    names = [os.path.basename(w.text) for w in words]
+    i = 0
+    while i < len(names) and (
+        names[i] in WRAPPERS or names[i].startswith('-') or names[i].isdigit() or ASSIGNMENT.match(names[i])
+    ):
+        i += 1
+    if i >= len(names):
+        return False
+    if names[i] in ARG_COMMANDS:
+        return True
+    if names[i] == 'xargs':
+        return next((n for n in names[i + 1 :] if not n.startswith('-')), '') in ARG_COMMANDS
+    if names[i] == 'find':
+        runs = [names[j + 1] for j in range(i, len(names) - 1) if names[j] in ('-exec', '-execdir', '-ok', '-okdir')]
+        return bool(runs) and all(n in ARG_COMMANDS for n in runs)
+    return False
+
+
 def _new_lines(texts: list[str], command: str) -> str:
     """The lines of `texts` that are not lines of the command, once each: the scan works line by line, and
     brace variants repeat every line but one."""
@@ -700,6 +729,8 @@ class Scanner:
         self.branch = False  # the current command is in a conditional branch or a loop
         self.cond_depth = 0  # how many if, while, until, for, select or case bodies the command is inside
         self.cd_in_chain: set[tuple] = set()  # scopes whose `a && cd x` holds only until the && chain ends
+        self.in_pipe = False  # the next command reads the pipe of the one before
+        self.pipe_start = 0  # where the current pipeline's words start in `decoded`
         self.decoded: list[str] = []  # the words as the shell reads them: quotes joined, $'..' decoded, braces
         self.next_scope = 0
         self.cache: dict[tuple, object] = {}
@@ -864,13 +895,20 @@ class Scanner:
     def scan(self, commands: list[Command], scope: tuple, depth: int) -> None:
         if depth > MAX_DEPTH:
             raise ScanError('commands nested too deeply to check')
+        outer = self.in_pipe, self.pipe_start
+        self.in_pipe = False
         for cmd in commands:
             full = scope + cmd.scope
+            if not self.in_pipe:
+                self.pipe_start = len(self.decoded)
+            start, self.in_pipe = self.pipe_start, False
             self.scan_command(cmd, full, depth)
-            if cmd.after != '&&' and full in self.cd_in_chain:
+            self.pipe_start, self.in_pipe = start, cmd.piped and not cmd.pipe_last
+            if cmd.after not in ('&&', '||') and full in self.cd_in_chain:
                 # `a && cd x; git push`: when a fails, the push runs where the shell was
                 self.cd_in_chain.discard(full)
                 self.cwd_by_scope[full] = None
+        self.in_pipe, self.pipe_start = outer
 
     def scan_command(self, cmd: Command, scope: tuple, depth: int) -> None:
         cwd = self.cwd(scope)
@@ -897,19 +935,14 @@ class Scanner:
                 assignments.append(w)
             elif w.text in ('if', 'while', 'until'):
                 self.cond_depth += 1
-            elif w.text in ('fi', 'done'):
+            elif w.text in ('fi', 'done', 'esac'):
                 self.cond_depth = max(0, self.cond_depth - 1)
         if words and words[0].text in ('for', 'select', 'case'):
             self.cond_depth += 1
-        elif words and words[0].text == 'esac':
-            self.cond_depth = max(0, self.cond_depth - 1)
         # inside an if, a loop or a case, or after `!`: the command may not run
         self.branch = self.cond_depth > 0 or any(w.text == '!' for w in cmd.words[: len(cmd.words) - len(words)])
         for w in assignments:
-            if w.text.split('=', 1)[0] in PROGRAM_ENV:
-                value = self.resolve(Word(w.text.split('=', 1)[1], w.expansions, w.quoted), cwd)
-                if value is None or GIT_TEXT.search(value) or GIT_NAME.search(value):
-                    raise ScanError(f'`{w.text.split("=", 1)[0]}` names a program the hook cannot check')
+            self.check_program_env(w, cwd)
         if not words:  # bare assignments, or a redirect on a group: `{ ...; } > file`
             for w in assignments:
                 self.set_var(w, cwd, exported=False)
@@ -960,6 +993,8 @@ class Scanner:
             self.vars[args[1].text] = None
         if name in ('source', '.'):
             self.vars = dict.fromkeys(self.vars)  # the script may set any variable
+        if name in ('exit', 'return') and cmd.before == '||':
+            self.cd_in_chain.discard(scope)  # `a && cd x || exit 1`: what runs next runs in x
         if name in ('cd', 'pushd', 'popd'):
             if cmd.pipe_last or cmd.before == '||' or self.branch:
                 # bash runs a piped cd in a subshell and zsh in this shell; `cd a || cd b` and a cd in a
@@ -978,14 +1013,17 @@ class Scanner:
             self.scan_env_split(args, scope, cwd, depth)
             return
         # the command that actually runs: past wrappers such as `timeout 60` or `sudo -u x`
-        k = next((i for i, w in enumerate(words) if os.path.basename(w.text) in {'git', 'gh', 'eval'} | SHELLS), None)
+        k = next((i for i, w in enumerate(words) if _command_name(w.text) in {'git', 'gh', 'eval'} | SHELLS), None)
+        if k is not None:  # macOS finds /usr/bin/git for `GIT`
+            words[k] = Word(_command_name(words[k].text), words[k].expansions, words[k].quoted)
         head = words if k is None else words[:k]  # `gh pr create --title node` names no interpreter
         interpreter = next((i for i, w in enumerate(head) if INTERPRETER.match(os.path.basename(w.text))), None)
         if interpreter is not None:
             program = [w.text for w in words[interpreter + 1 :]] + [h.body for h in cmd.heredocs]
             program += [w.text for w in cmd.herestrings]
             if cmd.piped:  # `cat <<'EOF' | python3 -`: the program may be text an earlier command wrote
-                program += self.decoded
+                program += self.decoded[self.pipe_start :]
+            program += [''.join(program), '\n'.join(program)]  # `printf '%s' 'import os; os.sys' 'tem(...)'`
             kind = re.sub(r'^[gmn](?=awk)|[\d.]+$', '', os.path.basename(words[interpreter].text))
             extra = RUNS_PROCESS_BY.get(kind)
             if any((RUNS_PROCESS.search(t) or (extra and extra.search(t))) and GIT_NAME.search(t) for t in program):
@@ -997,12 +1035,14 @@ class Scanner:
             raise ScanError('`man -P` runs a pager command the hook cannot check')
         if k is None:
             # `grep "git push"` and `xargs grep "git push"` search for text; an interpreter was checked above
-            searches = name in ARG_COMMANDS or (name == 'xargs' and any(w.text in ARG_COMMANDS for w in args))
+            searches = _runs_a_search(words)
             texts = [w.text for w in args]
             if name == 'trap':
                 texts = [self.resolve(w, cwd) for w in args]
                 if None in texts:
                     raise ScanError('`trap` runs a command the hook cannot resolve')
+                if texts and re.search(r'(?:^|[\s;&|(])(?:eval|source|\.|bash|sh|zsh)\s', texts[0] + ' '):
+                    raise ScanError('`trap` runs a shell or eval the hook cannot check')
             if interpreter is None and not searches and any(GIT_TEXT.search(t) for t in texts):
                 raise ScanError(
                     f'`{name}` is given a git or gh command as text, which the hook cannot check; run it directly'
@@ -1022,6 +1062,9 @@ class Scanner:
             return
         if k > 0 and prefix[0] not in WRAPPERS and not prefix[0].startswith('-'):
             self.mark(prefix[0])  # an unknown command takes git or gh as an argument: assume it runs it
+        for w in words[:k]:
+            if ASSIGNMENT.match(w.text):  # env GIT_EDITOR=... git commit
+                self.check_program_env(w, cwd)
         local_env |= any(self.redirects_git(w) for w in words[:k] if ASSIGNMENT.match(w.text))
         iname = os.path.basename(inner[0].text)
         if iname in SHELLS:
@@ -1044,7 +1087,16 @@ class Scanner:
         m = ASSIGNMENT.match(w.text)
         return bool(m) and (m.group(1) in GIT_REDIRECT_ENV or m.group(1).startswith('GIT_CONFIG'))
 
+    def check_program_env(self, w: Word, cwd: Path | None) -> None:
+        """`GIT_EDITOR='git push; true'`: git or gh would run the program the variable names."""
+        name = w.text.split('=', 1)[0].rstrip('+')
+        if name in PROGRAM_ENV:
+            value = self.resolve(Word(w.text.split('=', 1)[1], w.expansions, w.quoted), cwd)
+            if value is None or GIT_TEXT.search(value) or GIT_NAME.search(value):
+                raise ScanError(f'`{name}` names a program the hook cannot check')
+
     def set_var(self, w: Word, cwd: Path | None, exported: bool) -> None:
+        self.check_program_env(w, cwd)
         m = ASSIGNMENT.match(w.text)
         name = m.group(1)
         if name in GIT_REDIRECT_ENV or name.startswith('GIT_CONFIG'):
@@ -1266,7 +1318,11 @@ class Scanner:
                 )
             if t == '-C' and i + 1 < len(words):
                 text = self.resolve(words[i + 1], cwd)
-                cwd = None if cwd is None or text is None else cwd / os.path.expanduser(text)
+                path = None if text is None else Path(os.path.expanduser(text))
+                if path is None or (cwd is None and not path.is_absolute()):
+                    cwd = None
+                else:
+                    cwd = path if path.is_absolute() else cwd / path
             i += 2 if t in GIT_GLOBAL_VALUE else 1
         if i >= len(words):
             return '', [], cwd
@@ -1346,6 +1402,8 @@ class Scanner:
         tags: set[str] = set()
         if flags & {'--all', '--branches'}:
             sources.append('--branches')
+            if any(r == self.repo(cwd) and kind == 'branch' for (r, _), (kind, _, _) in self.ref_alias.items()):
+                sources.append('HEAD')  # a branch this line made from a detached HEAD
         if '--mirror' in flags:
             sources.append('--all')
             tags.add('*')

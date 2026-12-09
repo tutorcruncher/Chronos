@@ -27,12 +27,13 @@ To set up the Chronos system locally follow these steps:
 2. Install the requirements by running `make install-dev`
 3. Create a `.env` file in the root of the project with the following content:
 
-Set pg_dsn and test_pg_dsn 
-You will need to export dev_mode = True to create tables
+Set pg_dsn and test_pg_dsn
 
 4. Create the DB in Postgres by calling `make reset-db` (drops/creates the DBs and runs `make migrate`)
 5. Start the server using `make run-server-dev`
 6. Start the celery worker with `make run-worker`
+7. Start the dispatcher with `make run-dispatcher` (round-robin is on by default; without it, TC2 webhooks are
+   queued and never sent)
 
 # Database migrations
 
@@ -87,11 +88,12 @@ To set up the Chronos system in render follow these steps:
 7. Return to environment variables on web service and set the following:
     * HOST
     * PORT
-    * logfire_token
     * tc2_shared_key
 8. Setup shared environment variables from internally created postgres and redis instance
     * pg_dsn
     * redis_url
+9. Set `logfire_token` and `sentry_dsn` on the web, worker and dispatcher services: each process reports
+   its own errors and alerts (the dispatcher's late-job alert, the worker's "Queue is too long")
 
 # Bobbin webhooks
 

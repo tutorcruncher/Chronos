@@ -287,12 +287,14 @@ def test_celery_compat_passes_compatible_changes():
         (WORKER + "celery_app.conf.task_routes |= {'x': {'queue': 'w'}}\n", QUEUE, 'task_routes changed'),
         (WORKER + "del celery_app.conf.task_routes['job_dispatcher']\n", QUEUE, 'task_routes changed'),
         (WORKER.replace('countdown=60)', "countdown=60, **{'queue': 'x'})"), QUEUE, 'a queue= keyword'),
-        (WORKER.replace('countdown=60)', 'countdown=60, priority=5)'), QUEUE, 'priority list'),
-        (WORKER + 'celery_app.conf.task_default_priority = 5\n', QUEUE, 'priority list'),
+        (WORKER.replace('countdown=60)', 'countdown=60, priority=5)'), QUEUE, '3 or more moves tasks'),
+        (WORKER + 'celery_app.conf.task_default_priority = 5\n', QUEUE, '3 or more moves tasks'),
         (WORKER + "celery_app.conf.task_default_exchange_type = 'fanout'\n", QUEUE, 'reach no queue'),
         (WORKER.replace('countdown=60)', "countdown=60, exchange='x', routing_key='y')"), QUEUE, 'reach no queue'),
         (WORKER + "OPTIONS = {'queue': 'webhooks'}\n", QUEUE, 'a queue= keyword or key'),
         (WORKER + "celery_app.conf.broker_url = 'redis://localhost/1'\n", QUEUE, 'broker_url changed'),
+        (WORKER + "celery_app.conf.broker_write_url = 'redis://localhost/1'\n", QUEUE, 'broker_write_url changed'),
+        (WORKER, QUEUE + "cache = Redis.from_url('redis://localhost/1')\n", 'the cache client URL changed'),
     ],
 )
 def test_celery_compat_flags_breaking_changes(worker, queue, expected):

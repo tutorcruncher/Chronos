@@ -20,10 +20,9 @@ with D set earlier in the line). Then pii_scan.py scans what each git or gh comm
                      remote.<name>.mirror, remote.<name>.push and push.default=matching are read too)
                      that no remote-tracking ref already has, root commits included; a merge commit as
                      its combined diff, so only what the merge itself changed counts; and annotated tag
-                     messages the remote does not have, or that a tag made in the line carries (with the commits at HEAD it
-                     points at). Author
-                     and committer addresses are checked against the denylist only. A push that only
-                     deletes sends nothing and is not scanned
+                     messages the remote does not have, or that a tag made in the line carries (with the
+                     commits at HEAD it points at). Author and committer addresses are checked against the
+                     denylist only. A push that only deletes sends nothing and is not scanned
   gh writes          the command text, every body, notes, input, attach, template or -F file, the files a
                      `gist create|edit` or `release create|upload` sends, the tag message a `release
                      create --notes-from-tag` uses, and the commits `gh pr create` or
@@ -38,15 +37,17 @@ read-only commands, or a file write whose text is not in the command) is refused
 A file whose text the command wrote is trusted only until such a command runs. A branch or tag the line
 makes counts as HEAD only when it does not exist yet; an annotated tag's message is scanned. After a `cd`
 that may not run (after `||`; inside `if`, a loop or `case` until its end; in `a && cd x` once the `&&`
-chain ends; or to a directory that does not exist without `&&`), the directory counts as unknown.
+chain ends, unless `|| exit` follows; or to a directory that does not exist without `&&`), the directory
+counts as unknown. `GIT` counts as git, as macOS runs it.
 
 Text the hook cannot see is refused instead of trusted: stdin that is not a heredoc, a here-string or a
 `< file` redirect; a text flag, file path, `cd` target or command name filled from a variable or command it
 cannot resolve; `xargs` or `find -exec` into a write; a shell reading its script from a pipe; a git or gh
 command handed as text to another program (`trap '...' EXIT`, `git rebase -x`) except to a search
-(`grep`, `sed`, `awk '/git push/'`); an interpreter program (python, node, ruby, perl, php, deno, bun,
-osascript, awk: `-c`, `-e`, a heredoc, a here-string, or text piped into it) that starts a process and names
-git or gh; `man -P`; a pager, editor or ssh program variable (`GIT_PAGER=...`) that names git or gh; a git
+(`grep`, `sed`, `awk '/git push/'`, also behind `timeout`, `env` or `find -exec`); an interpreter program (python, node, ruby, perl, php, deno, bun,
+osascript, awk: `-c`, `-e`, a heredoc, a here-string, or text its own pipeline pipes into it) that starts a
+process and names git or gh; `man -P`; a pager, editor or ssh program variable that names git or gh, set before
+the command, with `export` or with `env`; a `trap` that runs `eval`, `source` or a shell; a git
 subcommand or alias chain it does not know (`git send-pack`); a command name that is a pattern (`gi[t]`);
 and GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE, GIT_CONFIG_*, `--config-env` or `git -c alias.*|remote.*|push.*`
 (and other keys that run a program, such as core.pager or core.editor) changing what git does. The
@@ -65,7 +66,7 @@ import json
 import re
 import sys
 
-MENTIONS_GIT_OR_GH = re.compile(r'\b(?:git|gh)\b')
+MENTIONS_GIT_OR_GH = re.compile(r'(?i)\b(?:git|gh)\b')  # macOS runs git for `GIT`: its disk ignores case
 NAMES = ('git', 'gh', 'git-push', 'git-send-pack')  # what a glob in a command name may spell
 NAME_CHARS = set(''.join(NAMES))
 # $'\x67it' and $'\147it' spell git with escapes
@@ -83,7 +84,7 @@ def mentions_git_or_gh(command: str) -> bool:
     plain = re.sub(r'[\'"\\]', '', command.replace('\\\n', ''))
     if MENTIONS_GIT_OR_GH.search(plain) or ANSI_C_ESCAPE.search(command):
         return True
-    globs = {t.rsplit('/', 1)[-1] for t in re.findall(r'[^\s;&|()<>`]+', plain) if re.search(r'[*?[]', t)}
+    globs = {t.rsplit('/', 1)[-1].lower() for t in re.findall(r'[^\s;&|()<>`]+', plain) if re.search(r'[*?[]', t)}
     # a glob with a plain letter that none of the names has cannot match them: `row[i]`
     globs = {g for g in globs if set(re.sub(r'\[[^]]*\]|[*?]', '', g)) <= NAME_CHARS}
     if not globs:
