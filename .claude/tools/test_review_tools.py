@@ -195,6 +195,10 @@ WORKER = """
 def task_send_webhooks(payload: str, url_extension: str = None):
     pass
 
+@celery_app.task
+def task_retry_single_webhook(endpoint_id: int, payload: str):
+    pass
+
 @celery_app.task(name='job_dispatcher')
 def job_dispatcher_task(cycle_delay=1, idle_delay=1):
     pass
@@ -230,6 +234,7 @@ def test_celery_compat_passes_compatible_changes():
     assert _compare(WORKER.replace('url_extension: str = None', 'url_extension: str = None, attempt: int = 0')) == []
     assert _compare(queue=QUEUE + '    trace: dict = Field(default_factory=dict)\n') == []
     assert _compare(queue=QUEUE + "    source: str = Field(default='tc2', description='x')\n") == []
+    assert _compare(queue=QUEUE.replace('| None = None', '| None')) == []  # jobs in Redis carry every field
 
 
 @pytest.mark.parametrize(
@@ -260,6 +265,22 @@ def test_celery_compat_passes_compatible_changes():
         (WORKER + "celery_app.conf.update({'task_default_queue': 'x'})\n", QUEUE, 'task_default_queue changed'),
         (WORKER.replace("accept_content=['json']", "accept_content=['msgpack']"), QUEUE, 'ContentDisallowed'),
         (WORKER.replace("task_serializer='json'", "task_serializer='pickle'"), QUEUE, 'task_serializer changed'),
+        (WORKER.replace('endpoint_id: int, payload', 'endpoint_id: int, *, payload'), QUEUE, 'keyword-only'),
+        (WORKER.replace('url_extension: str = None', '*, url_extension: str = None'), QUEUE, 'keyword-only'),
+        (WORKER.replace('payload: str, url_extension', 'payload: str, /, url_extension'), QUEUE, 'positional-only'),
+        (WORKER, QUEUE.replace('branch_id: int', "branch_id: int = Field(alias='org_id')"), 'changed its Field'),
+        (WORKER, QUEUE.replace('branch_id: int', 'branch_id: int = Field(gt=0)'), 'changed its Field'),
+        (WORKER, QUEUE + '    model_config = ConfigDict(strict=True)\n', 'beyond its fields'),
+        (WORKER, QUEUE.replace('JobPayload(BaseModel)', 'JobPayload(Base)'), 'beyond its fields'),
+        (WORKER + "celery_app.conf.task_routes['x'] = {'queue': 'w'}\n", QUEUE, 'task_routes changed'),
+        (WORKER + "celery_app.conf.task_routes.update({'x': {'queue': 'w'}})\n", QUEUE, 'task_routes changed'),
+        (WORKER + "setattr(celery_app.conf, 'task_default_queue', 'w')\n", QUEUE, 'task_default_queue changed'),
+        (WORKER.replace('countdown=60)', "countdown=60, routing_key='x')"), QUEUE, 'routing_key changed'),
+        (
+            WORKER.replace('update(', "update(broker_transport_options={'global_keyprefix': 'c:'}, "),
+            QUEUE,
+            'broker_transport_options changed',
+        ),
     ],
 )
 def test_celery_compat_flags_breaking_changes(worker, queue, expected):

@@ -99,8 +99,9 @@ per-branch Redis lists (`chronos/tasks/queue.py`) reach the new dispatcher.
   while the constants stay. A change strands the jobs already queued under the old names, and
   backpressure reads an empty list.
 - Task arguments are JSON (`task_serializer='json'`, `accept_content=['json']`): no datetimes, models
-  or bytes. A change to either setting makes workers refuse the tasks already queued
-  (`ContentDisallowed`).
+  or bytes. Removing `json` from `accept_content` makes the new workers drop the tasks already
+  queued. A new `task_serializer` makes the old workers drop the new tasks during the deploy. Both
+  log `ContentDisallowed`, and the worker does not requeue the task, so it is lost.
 - The PR body must say how old and new code coexist for any of these changes.
 
 ### 3. Caller contract change
@@ -148,20 +149,22 @@ Any change needs an "Outbound webhooks" statement in the PR body. Missing: BLOCK
   the provider. Adding the provider renames the key, so it also needs a migration of the jobs
   already queued under the old keys (see check 2).
 - The new dispatcher worker starts its loop by sending `job_dispatcher_task` with `countdown=60` to
-  the `dispatcher` queue (`chronos/tasks/worker_startup.py`). Two facts decide what happens next:
-  whether the old dispatcher worker still consumes that queue when the new one is ready, and whether
-  SIGTERM reaches the old worker's pool process or only its main process. Local runs of two
-  dispatcher workers with the `Procfile` flags gave four results:
+  the `dispatcher` queue (`chronos/tasks/worker_startup.py`). Three facts decide what happens next:
+  whether the old dispatcher worker still consumes that queue when the new one is ready; whether it
+  already holds an unacked `dispatcher` message (the prefetch count is 1, so one held message leaves
+  the start message to the new worker, and both loops run); and whether SIGTERM reaches the old
+  worker's pool process or only its main process. Local runs of two dispatcher workers with the
+  `Procfile` flags, the old worker holding no message, gave four results:
 
   | Old worker when the new one is ready | SIGTERM reaches | Result |
   |---|---|---|
   | Still consuming | Main process only | The old worker takes the start message and holds it unacked (its own loop task was acked at start, `acks_late=False`, so prefetch has room). After it is killed no loop runs until kombu restores the message after `visibility_timeout` (3,600 s by default; `chronos/worker.py` sets no `broker_transport_options`). `check_job_wait` runs inside the loop, so nothing alerts meanwhile. |
-  | Still consuming | Main and pool process | The old worker takes the message, puts it back as it exits, and the new loop starts within 1 s. |
+  | Still consuming | Main and pool process | The old worker takes the message and puts it back as it exits. The new loop starts then, or when the 60 s countdown ends if that is later (the message keeps its ETA). |
   | Already stopping | Main process only | The new worker takes its own message. Both loops run until the old worker is killed. |
-  | Already stopping | Main and pool process | The old loop stops within 5 s. No loop runs for about 65 s. |
+  | Already stopping | Main and pool process | The old loop stops within 5 s. No loop runs until 60 s after the new worker is ready. |
 
-  The one live deploy in the logs gave the third result: the old loop kept dispatching for about 2
-  minutes after the new one started.
+  The one live deploy in the logs showed two loops: the old loop kept dispatching for about 2 minutes
+  after the new one started. The logs do not show which facts held.
 
   `dispatch_cycle` peeks a branch's head job (`job_queue.peek`), sends it (`task.apply_async`), then
   acks it (`job_queue.ack`), with no lock. The ack pops whatever job is at the head (`LPOP` in

@@ -7,17 +7,19 @@ parses it the way the shell will: quotes (including $'...'), heredocs, `$(...)`,
 (whose commands run first, and are checked too), `&&`, `;`, pipes, `case`, `if`/`for`/`{ }`, subshells,
 `cd`/`pushd` (scoped to their subshell), variables set earlier in the line, `bash -c`, a shell reading a
 heredoc script, `eval`, `env -S`, wrappers (`timeout 60`, `sudo -u x`, `nice -n 5`), git global options,
-git and gh aliases, and gh option tables per subcommand (gh_flags.json). Then pii_scan.py scans what each git
+the dashed `git-push` form, git and gh aliases (gh's built-in ones too), and gh option tables per
+subcommand (gh_flags.json). It also scans the words as the shell builds them ('a''b', $'\x40', a{b,}). Then pii_scan.py scans what each git
 or gh command is about to publish:
 
   git commit         the staged diff, the working tree with -a or a pathspec, anything a `git add` in the
                      same line will stage, the command text (which holds any -m message or heredoc) and any
                      message or template file
-  git push           the patch and message of every commit the push sends: the commits reachable from each
-                     pushed ref (HEAD with no refspec, every branch with --all or `:`, every tag with --tags)
-                     that no remote-tracking ref already has, root commits included; a merge commit as its
-                     combined diff, so only what the merge itself changed counts; and annotated tag messages
-                     the remote does not have
+  git push           the patch, message, and author and committer names of every commit the push sends:
+                     the commits reachable from each pushed ref (HEAD with no refspec, every branch with
+                     --all or `:`, every tag with --tags) that no remote-tracking ref already has, root
+                     commits included; a merge commit as its combined diff, so only what the merge itself
+                     changed counts; and annotated tag messages the remote does not have. Author and
+                     committer addresses are checked against the denylist only
   gh writes          the command text, every body, notes, input, attach, template or -F file, the files a
                      `gist create|edit` or `release create|upload` sends, and the commits `gh pr create` or
                      `gh repo create --push` may push. A base64 `git/blobs` payload is decoded first. Images
@@ -28,11 +30,16 @@ or gh command is about to publish:
 The hook reads the index, the working tree and refs before the command runs. So an add, commit, push or
 file-reading gh write that comes after a command which may change them (anything outside a short list of
 read-only commands, or a file write whose text is not in the command) is refused: run them as separate calls.
+A branch or tag the line makes counts as HEAD only when it does not exist yet; an annotated tag's message
+is scanned.
 
 Text the hook cannot see is refused instead of trusted: stdin that is not a heredoc, a here-string or a
 `< file` redirect; a text flag, file path, `cd` target or command name filled from a variable or command it
-cannot resolve; `xargs` or `find -exec` into a write; a shell reading its script from a pipe; and GIT_DIR,
-GIT_WORK_TREE, GIT_INDEX_FILE, GIT_CONFIG_* or `git -c alias.*|remote.*|push.*` changing what git does.
+cannot resolve; `xargs` or `find -exec` into a write; a shell reading its script from a pipe; a git or gh
+command handed as text to another program (`trap '...' EXIT`, `python3 -c`, `git rebase -x`); a git
+subcommand or alias chain it does not know (`git send-pack`); a command name that is a pattern (`gi[t]`);
+and GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE, GIT_CONFIG_*, `--config-env` or `git -c alias.*|remote.*|push.*`
+(and other keys that run a program) changing what git does.
 
 A hit, or a scan that cannot run (unreadable file, no remote-tracking ref, git failure, a crash, bad hook
 input), returns a `deny` decision with the `path:line: rule` list. Values are never printed. A script file
@@ -58,9 +65,17 @@ def _deny(reason: str) -> None:
 
 
 def mentions_git_or_gh(command: str) -> bool:
-    """Whether the command may run git or gh: `g\\it`, `'g'it` and a line continuation still spell it."""
+    """Whether the command may run git or gh: `g\\it`, `'g'it`, a line continuation and a glob such as `gi[t]`
+    still spell it."""
     plain = re.sub(r'[\'"\\]', '', command.replace('\\\n', ''))
-    return bool(MENTIONS_GIT_OR_GH.search(plain) or ANSI_C_ESCAPE.search(command))
+    if MENTIONS_GIT_OR_GH.search(plain) or ANSI_C_ESCAPE.search(command):
+        return True
+    globs = [t.rsplit('/', 1)[-1] for t in re.findall(r'[^\s;&|()<>`]+', plain) if re.search(r'[*?[]', t)]
+    if not globs:
+        return False
+    import fnmatch
+
+    return any(fnmatch.fnmatchcase(name, g) for g in globs for name in ('git', 'gh', 'git-push', 'git-send-pack'))
 
 
 def main() -> int:

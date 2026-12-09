@@ -64,11 +64,14 @@ say. With no PR, a gate that checks the body records the section the body will n
    the migration is safe for the old web and worker code on the new schema, and for the new worker
    code on the old schema.
 2. **Celery and queued-job compatibility.** `python3 "$WT/.claude/skills/full-review/celery_compat.py"`
-   compares, between the merge base with `origin/master` and HEAD: task names and signatures;
-   `JobPayload` fields and their types; the Redis key constants in `chronos/tasks/queue.py` (a new one
-   fails too); `task_routes`, `task_default_queue`, `task_queues`, `task_serializer` and
-   `accept_content` in any form; every `queue=` keyword; and the queue `queue.py` measures. A key built
-   inline is not seen: the architect checks it. Each `FAIL` line is a BLOCKER unless the PR body's `Celery and queue compatibility`
+   compares, between the merge base with `origin/master` and HEAD: task names and signatures (a moved,
+   keyword-only or positional-only parameter fails); `JobPayload` fields, their types and `Field(...)`,
+   and the rest of the class; the Redis key constants in `chronos/tasks/queue.py` (a new one fails too);
+   the queue and format settings (`task_routes`, `task_default_queue`, `task_queues`, `task_serializer`,
+   `accept_content`, `broker_transport_options`, the default exchange and routing key) set as a
+   keyword, an attribute, a subscript, a dict key, `setattr` or `.update()`; every `queue=` and
+   `routing_key=` keyword; and the queue `queue.py` measures. Not seen: a key built inline, a setting
+   read through `config_from_object`, and `-Q` in `Procfile`. The architect checks those. Each `FAIL` line is a BLOCKER unless the PR body's `Celery and queue compatibility`
    section explains how old and new code coexist.
 3. **Caller contract.** If the diff touches `chronos/views/` or `chronos/pydantic_schema/` in a way
    a caller can observe (route, model field, status code, auth), or changes `_notify_endpoint_disabled`

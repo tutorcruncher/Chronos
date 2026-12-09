@@ -242,7 +242,8 @@ restates this rule.
 
 `.claude/tools/pii_scan.py` enforces part of it. A PreToolUse hook in `.claude/settings.json` parses each Bash
 command as the shell will, and finds git and gh wherever they run: after a wrapper or reserved word, inside `$(...)`,
-`eval` or `bash -c`. It scans what `git commit` will commit (the staged diff, plus the working tree for `-a` or a
+`eval` or `bash -c`. It refuses a git or gh command handed as text to another program (`trap`, `python3 -c`), and a
+script file the command runs is not read. It scans what `git commit` will commit (the staged diff, plus the working tree for `-a` or a
 pathspec) and its message, every commit and annotated tag a `git push` sends (each pushed ref, not only the current
 branch), and the command text and files before any `gh` command that is not read-only. It reads all of that before
 the command runs, so it refuses an add, commit, push or file-reading gh write that follows a command which may change

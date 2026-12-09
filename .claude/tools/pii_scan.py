@@ -119,8 +119,9 @@ ASSIGNMENT_RE = re.compile(
 PLACEHOLDER_RE = re.compile(
     r'(?i)test|insecure|dummy|fake|example|placeholder|changeme|xxx|secret|<[^>]+>|\{[^}]+\}|\$\{?\w'
 )
+# Anchored on the suffix: a `\b[\w-]+(?:\.[\w-]+)*` prefix backtracks quadratically on one long line.
 HOSTNAME_RE = re.compile(
-    r'(?i)\b[\w-]+(?:\.[\w-]+)*\.(?:onrender\.com|herokuapp\.com|herokudns\.com|amazonaws\.com|redis-cloud\.com|'
+    r'(?i)[\w-]\.(?:onrender\.com|herokuapp\.com|herokudns\.com|amazonaws\.com|redis-cloud\.com|'
     r'redislabs\.com|rlrcp\.com)\b'
 )
 # `]` stays in: it closes an IPv6 host (`http://[::1]:8000/`).
@@ -154,8 +155,9 @@ DIFF_PLAIN = [
     '--dst-prefix=b/',
 ]
 # Images are read by a person before they are published (/pr-uat); as text they are noise. A file is
-# skipped only when it is named as an image and its content is binary (holds a NUL byte), so a text file
-# named notes.png is still scanned.
+# skipped only when it is named as an image and starts with an image's magic bytes, as git --text shows them
+# (a byte that is not UTF-8 reads as U+FFFD), so a text file named notes.png is still scanned.
+IMAGE_TEXT_MAGIC = re.compile('^(?:\ufffdPNG|GIF8[79]a|\ufffd{4}|RIFF.{4}WEBP)', re.DOTALL)
 IMAGE_PATH_RE = re.compile(r'(?i)\.(?:png|jpe?g|gif|webp|ico)$')
 DEFAULT_DENYLIST = Path('.claude') / 'pii-denylist.txt'
 
@@ -350,8 +352,7 @@ def scan_diff(diff: str, denylist: list[str] | None = None) -> list[Hit]:
             added.setdefault(path, []).append((n, text))
     hits = []
     for path, lines in added.items():
-        binary = any('\x00' in text for _, text in lines)
-        if binary and IMAGE_PATH_RE.search(path):
+        if IMAGE_PATH_RE.search(path) and IMAGE_TEXT_MAGIC.match(lines[0][1]):
             continue
         for n, text in lines:
             # UTF-16 text shows NUL between its characters; without them it reads as ASCII

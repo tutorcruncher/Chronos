@@ -58,26 +58,42 @@ def _value_flags(text: str) -> dict[str, list[str]]:
     return flags
 
 
+def _aliases(text: str) -> list[str]:
+    """`gh pr new` under ALIASES in `gh pr create --help` -> ['pr new']."""
+    names, on = [], False
+    for line in text.splitlines():
+        if line.strip() == 'ALIASES':
+            on = True
+        elif on and re.match(r'^\S', line):
+            on = False
+        elif on and line.strip().startswith('gh '):
+            names += [n.strip().removeprefix('gh ') for n in line.split(',')]  # `gh ext ls, gh extension ls`
+    return names
+
+
 def generate() -> dict:
     top = _help([])
     groups = _commands(top)
-    table = {}
+    table, aliases = {}, {}
     for group in groups:
         text = _help([group])
         subs = _commands(text)
         if not subs:
             table[group] = _value_flags(text)
         for sub in subs:
-            table[f'{group} {sub}'] = _value_flags(_help([group, sub]))
+            sub_text = _help([group, sub])
+            table[f'{group} {sub}'] = _value_flags(sub_text)
+            for alias in _aliases(sub_text):  # `gh pr new` is `gh pr create`
+                aliases[alias] = f'{group} {sub}'
     version = subprocess.run(['gh', '--version'], capture_output=True, text=True, check=False).stdout.split('\n')[0]
-    return {'gh': version, 'groups': groups, 'flags': table}
+    return {'gh': version, 'groups': groups, 'flags': table, 'aliases': aliases}
 
 
 def main(argv: list[str]) -> int:
     new = generate()
     if argv[:1] == ['--check']:
         old = json.loads(OUT.read_text())
-        same = (old['groups'], old['flags']) == (new['groups'], new['flags'])
+        same = all(old.get(k) == new[k] for k in ('groups', 'flags', 'aliases'))
         print('gh_flags.json matches ' + new['gh'] if same else 'gh_flags.json is stale: run gh_flags.py')
         return 0 if same else 1
     OUT.write_text(json.dumps(new, indent=1, sort_keys=True) + '\n')
