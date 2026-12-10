@@ -46,7 +46,9 @@ GIT_TEXT = re.compile(
     r"|['\"](?:git|gh)['\"]\s*,"  # a program run in list form: ['git', 'push']
 )
 # Interpreters whose inline program (-c, -e, a heredoc) may run git: refused when it starts a process and names git
-INTERPRETER = re.compile(r'^(?:python[\d.]*|node|nodejs|ruby|perl|php|deno|bun|osascript|g?awk|mawk|nawk|sqlite3)$')
+INTERPRETER = re.compile(r'^(?:python[\d.]*|node|nodejs|ruby|perl|php|deno|bun|osascript|g?awk|mawk|nawk)$')
+# make reads its makefile from stdin: `-f -`, `-f-`, `--file=-`, `-f /dev/fd/0`
+MAKEFILE_FROM_STDIN = re.compile(r'^(?:-f|--file=|--makefile=)?(?:-|/dev/stdin|/dev/fd/0)$')
 # a call that starts a process, so prose that only names `system` or `exec` is not one
 RUNS_PROCESS = re.compile(
     r'\b(?:subprocess\.\w|(?:import|from)\s+subprocess\b|__import__\s*\(\s*[\'"]subprocess|'
@@ -54,7 +56,7 @@ RUNS_PROCESS = re.compile(
     r'create_subprocess_\w+|pexpect\.|child_process|(?:exec|execFile|spawn)(?:Sync)?\(|execa\s*\(|Popen\s*\(|'
     r'IO\.popen|Open3\.|(?:shell_exec|passthru|proc_open|popen)\s*\(|Bun\.(?:spawn|\$)|Deno\.(?:Command|run)\b|'
     r'do shell script)'
-    r"|\b(?:system|exec)(?:\(|\s+\(?\s*[\"'$@])"
+    r"|\b(?:system|exec)(?:\(|\s*\{|\s+[\"'$@]|\s+\(\s*[\"'$@]|\s+q[qwx]?\b)"
 )
 # perl, ruby and php also run a command in backticks, qx() or %x(); awk pipes to one
 RUNS_PROCESS_BY = {
@@ -62,7 +64,6 @@ RUNS_PROCESS_BY = {
     'ruby': re.compile(r'`\s*(?:[\w./-]*/)?(?:git|gh)\b|%x'),
     'php': re.compile(r'`\s*(?:[\w./-]*/)?(?:git|gh)\b'),
     'awk': re.compile(r"\|\s*getline|\|\s*[\"']"),
-    'sqlite': re.compile(r'(?m)^\s*\.(?:system|shell)\b'),
 }
 GIT_NAME = re.compile(r"(?:^|[\s'\"`(\[{<,/|])(?:git|gh)(?=$|[\s'\"`)\]}>,;])")
 # Run the program named in a variable: PAGER='git push' git log
@@ -208,6 +209,7 @@ class Command:
     writes: list[Write] = field(default_factory=list)
     scope: tuple = ()  # the subshells, `( ... )`, this command runs in
     piped: bool = False  # part of a pipeline, so it runs in a subshell
+    pipe_text: list[str] = field(default_factory=list)  # what earlier stages of its pipeline wrote, as far as seen
     pipe_last: bool = False  # the last part of a pipeline: zsh runs it in the current shell
     before: str = ''  # the operator before it: '&&', '||', ';' or ''
     after: str = ''  # the operator after it
@@ -333,8 +335,13 @@ class _Parser:
             self.cmd.piped = self.cmd.piped or self.pipe_in
             self.cmd.after = op
             self.commands.append(self.cmd)
-        self.pipe_in = False
-        self.cmd = Command(before=op)
+            self.pipe_in = False
+            self.cmd = Command(before=op)
+            return
+        # nothing between: `a |` then a newline or `(`, or the operator after `( ... )`
+        if op != ';' and self.commands and len(self.commands[-1].scope) > len(self.scope):
+            self.commands[-1].after = op  # `(a) && b`, `(a; b) | c`
+        self.cmd = Command(before=op if op != ';' else self.cmd.before)
 
     def add(self, text: str, expansion: bool = False) -> None:
         self.buf.append(text)
@@ -472,7 +479,7 @@ class _Parser:
                 self.i += 2
             elif two == '|&' or (c == '|' and two != '||'):
                 self.cmd.piped = True
-                self.end_cmd()
+                self.end_cmd('|')
                 self.pipe_in = True
                 self.i += 2 if two == '|&' else 1
             elif two == '&>':
@@ -663,7 +670,7 @@ WRAPPER_VALUE_OPTIONS = {
     'sudo': {'-u', '-g', '-U', '-C', '-D', '-h', '-p', '-r', '-t', '-T'}, 'doas': {'-u', '-C'},
     'timeout': {'-s', '--signal', '-k', '--kill-after'}, 'gtimeout': {'-s', '--signal', '-k', '--kill-after'},
     'nice': {'-n', '--adjustment'}, 'ionice': {'-c', '-n', '-p', '-P', '-u'}, 'stdbuf': {'-i', '-o', '-e'},
-    'env': {'-u', '--unset', '-C', '--chdir'},
+    'env': {'-u', '--unset', '-C', '--chdir', '-P'},
 }  # fmt: skip
 
 
@@ -673,7 +680,10 @@ def _run_index(words: list[Word]) -> int:
     names = [os.path.basename(w.text) for w in words]
     i, wrapper = 0, ''
     while i < len(names) and (
-        names[i] in WRAPPERS or names[i].startswith('-') or names[i].isdigit() or ASSIGNMENT.match(names[i])
+        names[i] in WRAPPERS
+        or names[i].startswith('-')
+        or re.fullmatch(r'\d+(?:\.\d+)?[smhd]?', names[i])
+        or ASSIGNMENT.match(names[i])
     ):
         if names[i] in WRAPPERS:
             wrapper = names[i]
@@ -681,14 +691,33 @@ def _run_index(words: list[Word]) -> int:
     return i
 
 
-def _cut_substitutions(w: Word) -> str:
-    """The word without its $(...) and `...`: those run as their own commands, and their output is not text
-    the line wrote."""
-    text = w.text
+def _as_written(w: Word, depth: int) -> str:
+    """The word with each $(...) and `...` replaced by the text its commands write, as far as the hook sees it:
+    `$(echo 'x')` -> `echo x`, `$(cat <<'EOF' ...)` -> the heredoc, `$(git rev-parse HEAD)` -> `HEAD`."""
+    parts, pos = [], 0
     for e in w.expansions:
-        if e.startswith(('$(', '`')):
-            text = text.replace(e, ' ')
-    return text
+        k = w.text.find(e, pos)
+        if not e.startswith(('$(', '`')) or k < 0:
+            continue
+        # scan_command parsed this body first, so it parses here too
+        inner = parse(_substitution_body(e) or '', depth + 1) if depth < MAX_DEPTH else []
+        parts += [w.text[pos:k], ' ', ' '.join(t for c in inner for t in _written(c, depth + 1)), ' ']
+        pos = k + len(e)
+    return ''.join(parts) + w.text[pos:] if parts else w.text
+
+
+def _written(cmd: Command, depth: int) -> list[str]:
+    """The text a command may write: its words, here-strings and heredocs. For git and gh, not the
+    `git log` or `gh pr view` that names the command, but the rest: `--format=...` and `--jq` print text the
+    line wrote."""
+    words = cmd.words
+    i = _run_index(words)
+    if i < len(words) and _command_name(words[i].text) in ('git', 'gh'):
+        j = i + 1
+        while j < len(words) and j <= i + 2 and re.fullmatch(r'[a-z][a-z-]*', words[j].text):
+            j += 1
+        words = words[j:]
+    return [_as_written(w, depth) for w in words + cmd.herestrings] + [h.body for h in cmd.heredocs]
 
 
 def _command_name(text: str) -> str:
@@ -759,7 +788,6 @@ class Scanner:
         self.branch = False  # the current command is in a conditional branch or a loop
         self.cond_depth = 0  # how many if, while, until, for, select or case bodies the command is inside
         self.cd_in_chain: set[tuple] = set()  # scopes whose `a && cd x` holds only until the && chain ends
-        self.plain: list[str] = []  # each word and heredoc the line wrote, except git and gh commands
         self.decoded: list[str] = []  # the words as the shell reads them: quotes joined, $'..' decoded, braces
         self.next_scope = 0
         self.cache: dict[tuple, object] = {}
@@ -921,12 +949,26 @@ class Scanner:
 
     # --- commands ---
 
-    def scan(self, commands: list[Command], scope: tuple, depth: int) -> None:
+    def scan(self, commands: list[Command], scope: tuple, depth: int, pipe: list[str] | None = None) -> None:
+        """`pipe`: what the stdin of the first command holds, for `... | bash -c '...'` and `... | eval ...`."""
         if depth > MAX_DEPTH:
             raise ScanError('commands nested too deeply to check')
+        seg = list(pipe or [])  # what this pipeline, group or subshell wrote so far
+        blocks = 0  # open `{`, loops, `if` and `case`
         for i, cmd in enumerate(commands):
             full = scope + cmd.scope
+            if i and commands[i - 1].after != '|' and not blocks and not cmd.scope:
+                seg = []
+            if cmd.before == '|' or (i == 0 and pipe):
+                cmd.pipe_text = list(seg)
+            for w in cmd.words:  # the leading reserved words: `{`, `for`, `done`, `fi` ...
+                opens = w.text in ('{', 'for', 'while', 'until', 'select', 'if', 'case')
+                closes = w.text in ('}', 'done', 'fi', 'esac')
+                if not (opens or closes or w.text in RESERVED):
+                    break
+                blocks = max(0, blocks + opens - closes)
             self.scan_command(cmd, full, depth)
+            seg += _written(cmd, depth)
             after = commands[i + 1] if i + 1 < len(commands) else None
             # `a && cd x || exit 1` stops the line when the cd did not run; `|| (exit 1)` only ends a subshell
             stops = (
@@ -953,10 +995,6 @@ class Scanner:
         for raw in cmd.expansions():
             if m := re.match(r'\$\{(\w+):{0,2}=', raw):  # ${B:=...} assigns B
                 self.vars[m.group(1)] = None
-        # `echo ... > notes.txt` writes to a file, not to a pipe
-        runs = _command_name(next(iter(cmd.words[_run_index(cmd.words) :]), Word('')).text)
-        if runs not in ('git', 'gh') and not (cmd.writes and not cmd.piped):
-            self.plain += [_cut_substitutions(w) for w in cmd.words + cmd.herestrings] + [h.body for h in cmd.heredocs]
         for w in cmd.words + cmd.herestrings:
             self.decoded += _brace_variants(w.text)
         self.decoded += [h.body.replace('\\\n', '') for h in cmd.heredocs]
@@ -1057,27 +1095,33 @@ class Scanner:
         interpreter = next((i for i, w in enumerate(head) if INTERPRETER.match(os.path.basename(w.text))), None)
         if interpreter is not None:
             kind = re.sub(r'^[gmn](?=awk)|[\d.]+$', '', os.path.basename(words[interpreter].text))
-            # its own words, here-strings and heredocs, also joined: `perl -le 'system ...'`,
-            # `python3 -c 'subprocess.run(sys.argv[1].split())' 'git push'`, `awk '{system($0)}' <<< 'git push'`
-            own = [_cut_substitutions(w) for w in words[interpreter + 1 :] + cmd.herestrings]
-            own += [h.body for h in cmd.heredocs]
-            program = own + [' '.join(own)]
-            if not (cmd.heredocs or cmd.herestrings or cmd.stdin_files):
-                # its stdin may be text the line wrote: `printf '%s' 'import os; os.sys' 'tem(...)' | python3`,
-                # `echo 'git push' | python3 -c 'os.system(sys.stdin.read())'`, `| python3 /dev/stdin`
-                program += [''.join(self.plain), '\n'.join(self.plain)]
+            # its own words, also joined: `perl -le 'system ...'`, `python3 -c '...(sys.argv[1])' 'git push'`
+            own = [_as_written(w, depth) for w in words[interpreter + 1 :]]
+            # its stdin: a heredoc, a here-string, `< <(...)`, or what earlier stages of its pipeline wrote
+            stdin = [h.body for h in cmd.heredocs] + [_as_written(w, depth) for w in cmd.herestrings]
+            stdin += [w.text for w in cmd.stdin_files]
+            if not stdin:
+                stdin = cmd.pipe_text  # `printf '%s' 'import os; os.sys' 'tem(...)' | python3`
             extra = RUNS_PROCESS_BY.get(kind)
-            if any((RUNS_PROCESS.search(t) or (extra and extra.search(t))) and GIT_NAME.search(t) for t in program):
+            runs = [
+                t
+                for t in own + stdin + [' '.join(own), ''.join(stdin), '\n'.join(stdin)]
+                if RUNS_PROCESS.search(t) or (extra and extra.search(t))
+            ]
+            # a program that starts git, or a program that starts a process given a git command as data:
+            # `echo 'git push' | python3 -c 'os.system(input())'`, `awk '{system($0)}' <<< 'git push'`
+            if any(GIT_NAME.search(t) for t in runs) or (runs and any(GIT_TEXT.search(t) for t in own + stdin)):
                 raise ScanError(
                     f'`{os.path.basename(words[interpreter].text)}` runs a program that starts git or gh, which the '
                     'hook cannot check; run git or gh directly'
                 )
         man = next((i for i, w in enumerate(head) if os.path.basename(w.text) == 'man'), None)
-        if name == 'make' and any(w.text in ('-', '/dev/stdin') for w in args):
-            if any(GIT_NAME.search(t) for t in [h.body for h in cmd.heredocs] + [w.text for w in cmd.herestrings]):
-                raise ScanError('`make -f -` runs a recipe that starts git or gh, which the hook cannot check')
-            if not (cmd.heredocs or cmd.herestrings or cmd.stdin_files):
-                raise ScanError('`make -f -` reads a makefile from a pipe, which the hook cannot check')
+        run = os.path.basename(words[_run_index(words)].text) if _run_index(words) < len(words) else ''
+        read = [h.body for h in cmd.heredocs] + [_as_written(w, depth) for w in cmd.herestrings]
+        read = read or cmd.pipe_text  # what a pipe gives it
+        stdin_makefile = run in ('make', 'gmake') and any(MAKEFILE_FROM_STDIN.match(w.text) for w in words)
+        if stdin_makefile and any(GIT_NAME.search(t) for t in read):
+            raise ScanError('`make -f -` runs a recipe that starts git or gh, which the hook cannot check')
         if man is not None and any(w.text.startswith(('-P', '--pager')) for w in head[man + 1 :]):
             raise ScanError('`man -P` runs a pager command the hook cannot check')
         for w in words[1 : _run_index(words)]:
@@ -1088,12 +1132,12 @@ class Scanner:
             searches = _runs_a_search(words)
             texts = [w.text for w in args]
             if name == 'trap':
-                texts = [self.resolve(w, cwd) for w in args]
-                if None in texts:
-                    raise ScanError('`trap` runs a command the hook cannot resolve')
+                texts = [t if (t := self.resolve(w, cwd)) is not None else w.text for w in args]
                 action = texts[1:2] if texts[:1] == ['--'] else texts[:1]
                 if action and not action[0].startswith('-'):  # `trap -p`, `trap - EXIT` run nothing
                     self.check_trap(action[0], cwd, depth)
+            if run == 'sqlite3':  # `.shell`, `.system` and `.output '|...'` run a command
+                texts += read
             if interpreter is None and not searches and any(GIT_TEXT.search(t) for t in texts):
                 raise ScanError(
                     f'`{name}` is given a git or gh command as text, which the hook cannot check; run it directly'
@@ -1124,7 +1168,7 @@ class Scanner:
             text = [self.resolve(w, cwd) for w in inner[1:]]
             if any(t is None for t in text):
                 raise ScanError('eval of a variable or substitution the hook cannot resolve')
-            self.scan(parse(' '.join(text), depth + 1), scope, depth + 1)
+            self.scan(parse(' '.join(text), depth + 1), scope, depth + 1, cmd.pipe_text)
         elif iname == 'git':
             self.scan_git(cmd, inner, scope, cwd, local_env, depth)
         else:
@@ -1207,7 +1251,7 @@ class Scanner:
                 script = self.resolve(words[i + 1], cwd)
                 if script is None:
                     raise ScanError(f'`{words[0].text} -c` runs a script the hook cannot resolve')
-                self.scan(parse(script, depth + 1), child, depth + 1)
+                self.scan(parse(script, depth + 1), child, depth + 1, cmd.pipe_text)
                 return
         if any(not w.text.startswith('-') for w in words[1:]):
             self.mark(' '.join(w.text for w in words[:2]))  # a script file: the hook does not read it

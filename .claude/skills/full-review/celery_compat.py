@@ -296,6 +296,11 @@ def compare(old: dict[str, str], new: dict[str, str]) -> list[str]:
                         'the cache client URL changed: the per-branch job lists stay in the old Redis db, and '
                         'llen(celery) reads a db with no tasks'
                     )
+                elif k in ('broker_read_url', 'broker_write_url'):
+                    problems.append(
+                        f'{k} changed: producers and workers then use different Redis dbs, and new tasks go to a db '
+                        'that no worker reads'
+                    )
                 else:
                     problems.append(
                         f'{k} changed: queued tasks stay in the old Redis db, and llen(celery) through the cache '

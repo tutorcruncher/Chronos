@@ -1724,7 +1724,7 @@ def test_hook_refuses_interpreters_that_run_git_from_bundled_flags_or_data(leak)
         f"command -p sqlite3 notes.db '.system {PLANTED_PUSH}'",
         f"sqlite3 notes.db <<'EOF'\n.system {PLANTED_PUSH}\nEOF",
         f"make -f - <<'EOF'\nall:\n\t{PLANTED_PUSH}\nEOF",
-        'echo all: | make -f - && git status',
+        f"echo 'all:; {PLANTED_PUSH}' | make -f -",
         "X=git; trap 'command $X push origin leaky' EXIT; git status",
         "trap 'command $Y push origin leaky' EXIT; git status",
     ):
@@ -1750,5 +1750,61 @@ def test_hook_allows_round_9_commands(leak):
         'timeout -s KILL 10 grep -rn "git push" .',
         "trap 'DONE=1' EXIT; git status",
         "make -f - <<'EOF'\nall:\n\techo built\nEOF\ngit status",
+    ):
+        assert _run_hook(cmd, leak) == {}, cmd
+
+
+# --- round 10 ----------------------------------------------------------------------------------------------------
+
+PLANTED_PROGRAM = f"import os; os.system('{PLANTED_PUSH}')"
+
+
+def test_hook_refuses_text_a_pipeline_writes_into_an_interpreter(leak):
+    for cmd in (
+        f'git log -1 --format=\'format:import os; os.system("{PLANTED_PUSH}")\' | python3',
+        f"git stripspace <<'EOF' | python3\n{PLANTED_PROGRAM}\nEOF",
+        f'python3 < <(echo "{PLANTED_PROGRAM}")',
+        f'python3 -c "$(echo "{PLANTED_PROGRAM}")" < /dev/null',
+        f'python3 -c "$(cat <<\'EOF\'\n{PLANTED_PROGRAM}\nEOF\n)" < /dev/null',
+        'python3 -c "import os; os.system(\'$(printf git) push origin leaky\')"',
+        f"{{ echo 'import os'; echo 'os.system(\"{PLANTED_PUSH}\")' 2>/dev/null; }} | python3",
+        f"(echo 'import os'; echo 'os.system(\"{PLANTED_PUSH}\")') | python3",
+        f'for line in \'import os\' \'os.system("{PLANTED_PUSH}")\'; do echo "$line"; done | python3',
+        f'if true; then echo "{PLANTED_PROGRAM}"; fi | python3',
+        f'echo "{PLANTED_PROGRAM}" | eval \'python3 -\'',
+        f"sqlite3 :memory: '.output |{PLANTED_PUSH}' 'select 1;'",
+        f"sqlite3 :memory: '.sh {PLANTED_PUSH}'",
+        f"echo '.system {PLANTED_PUSH}' | sqlite3 notes.db",
+        f"make -f- <<'EOF'\nall:\n\t{PLANTED_PUSH}\nEOF",
+        f"timeout 60 make --file=- <<'EOF'\nall:\n\t{PLANTED_PUSH}\nEOF",
+        f"echo 'all:; {PLANTED_PUSH}' | gmake -f /dev/fd/0",
+        f"perl -e 'system qw({PLANTED_PUSH})'",
+        'perl -e \'system {"git"} "git", "push", "origin", "leaky"\'',
+        f"env -P /usr/bin MANPAGER='{PLANTED_PUSH}' man ls | cat",
+        "X=git; trap 'env -P /usr/bin $X push origin leaky' EXIT; git status",
+        f"printf 'true\\n{PLANTED_PUSH}\\n' | bash",
+    ):
+        assert 'could not run' in _reason(_run_hook(cmd, leak)), cmd
+
+
+def test_hook_allows_round_10_commands(leak):
+    for cmd in (
+        'git diff --name-only | python3 -c "import subprocess, sys; print(sys.stdin.read())"',
+        'gh pr view 150 --json body | python3 -c "import json, subprocess, sys; print(1)"',
+        'rg -l "gh pr" .claude | python3 -c "import subprocess; subprocess.run([\'ls\'])"',
+        "echo 'checking git hooks'; python3 -c 'import subprocess; subprocess.run([\"ls\"])'",
+        "grep -rn 'git push' README.md; node -e \"require('child_process').execSync('ls')\"",
+        'echo "=== git status ==="; git status; python3 -c "import subprocess; print(1)"',
+        (
+            'git commit --allow-empty -m "$(cat <<\'EOF\'\nUse subprocess.run, not os.system for git push\nEOF\n)" '
+            '&& git log -1 | python3 -c "import json, sys; print(1)"'
+        ),
+        'git diff --stat | uv run python -c "import subprocess, sys; print(sys.stdin.read())"',
+        'trap "kill $PID" EXIT; git status',
+        'git status && cd . && (git status) && git push origin master',
+        'timeout 1.5 grep -rn "git push" .',
+        'timeout 10s grep -rn "git push" .',
+        'echo all: | make -f - && git status',
+        'sqlite3 notes.db "select count(*) from notes;" && git status',
     ):
         assert _run_hook(cmd, leak) == {}, cmd

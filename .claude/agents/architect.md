@@ -105,8 +105,8 @@ per-branch Redis lists (`chronos/tasks/queue.py`) reach the new dispatcher.
   - Moving the broker (`broker=`, `broker_url`, or the `CELERY_BROKER_URL` variable) strands
     the tasks queued in the old db, and the length still reads the old db, so it never falls. Below
     `dispatcher_max_celery_queue` backpressure never pauses. At or above it, the loop sleeps on every
-    pass. A `-b` flag or a plain `BROKER_URL` variable does the same for the `celery` command only, so
-    it parts web (uvicorn) from the worker and the dispatcher.
+    pass. A `-b` flag or a plain `BROKER_URL` variable does the same for a `celery` command only, so
+    it parts that process from web (uvicorn), and from the other `celery` process when only one has it.
   - Moving one direction (`broker_read_url`, `broker_write_url`, or the `CELERY_BROKER_READ_URL` and
     `CELERY_BROKER_WRITE_URL` variables) parts the producers from the workers: new tasks go to a db
     that no worker reads.
@@ -192,9 +192,9 @@ Any change needs an "Outbound webhooks" statement in the PR body. Missing: BLOCK
   `JobQueue._ACK_SCRIPT`). So two loops can send the same job twice, and the second ack can then
   drop the next job unsent. In a local run of two loops over 3,000 jobs in 3 branch lists, 817 jobs
   were sent twice and 814 never. A change to the start countdown, to the dispatcher's concurrency
-  (`-c 1` in `Procfile` and `Makefile`), to the loop task's `acks_late`, to `worker_prefetch_multiplier`, to
-  `broker_transport_options` or to the peek, send, ack order needs a statement in the PR body on how
-  the old and new loops behave.
+  (`-c 1` in `Procfile` and `Makefile`), to the loop task's `acks_late`, to
+  `worker_prefetch_multiplier`, to `broker_transport_options` or to the peek, send, ack order needs a
+  statement in the PR body on how the old and new loops behave.
 
 ### Scope
 - Changes unrelated to the PR's stated purpose: SUGGESTED, name them so the author can split.
