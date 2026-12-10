@@ -1657,7 +1657,7 @@ def test_hook_allows_pipes_into_awk_and_python_c(leak):
         'git diff --name-only | grep \'\\.py$\' | python3 -c "import subprocess, sys; print(sys.stdin.read())"',
         'git grep -n "os.system(" | python3 -c "import sys; print(1)"',
         'python3 -c "import subprocess, sys; print(sys.argv)" "$(git rev-parse HEAD)"',
-        """awk '/git|gh/ {print | "sort"}' leak.md""",
+        "awk '/git|gh/ {print}' leak.md",
         "trap 'rm -rf .' EXIT; git status",
         "trap -- 'rm -f notes.txt' EXIT; git status",
         'timeout -s KILL 10 grep -rn "git push" .',
@@ -1826,7 +1826,6 @@ def test_hook_refuses_a_line_that_runs_an_interpreter_and_names_a_process_and_gi
         "echo 'all: ; $(G) push origin leaky' | make -f - all G=git",
         f"printf '.shell\\t{PLANTED_PUSH}' | sqlite3",
         "printf 'g\\151t push origin leaky' | bash",
-        'cd .. & git push origin leaky',
         f"printf 'all:\\n\\t{PLANTED_PUSH}\\n' | make --makefile=-",
         # the accepted cost: text that names a process and git, in a line that runs an interpreter
         'git commit --allow-empty -m "Stop using subprocess.run for git calls" && git log -1 | python3 -c "print(1)"',
@@ -1845,3 +1844,68 @@ def test_hook_allows_interpreters_when_the_line_names_no_process_and_git(leak):
         'gh pr view 150 --json body -q .body | jq -r .',
     ):
         assert _run_hook(cmd, leak) == {}, cmd
+
+
+# --- round 12 ----------------------------------------------------------------------------------------------------
+
+
+def test_hook_refuses_git_spelled_after_a_separator_or_an_escape(leak):
+    for cmd in (
+        'python3 -c \'import os; os.system("true;git push -q origin leaky")\'',
+        'python3 -c \'import os; os.system("true&&git push -q origin leaky")\'',
+        'perl -e \'system("\\\\git push origin leaky")\'',
+        "node -e \"require('child_process').execSync('/usr/libexec/git-core/git-push origin leaky')\"",
+        "printf 'all:\\n\\t@git push origin leaky\\n' | make -f -",
+        "printf 'all:\\n\\t-git push origin leaky\\n' | make -f /dev/stdin",
+        'printf \'import os; os.system("g\\151t push origin leaky")\' | python3',
+        'printf \'import os; os.system("g\\x69t push origin leaky")\' | python3',
+        f"sqlite3 :memory: '.sy {PLANTED_PUSH}'",
+        f"sqlite3 :memory: '.she {PLANTED_PUSH}'",
+        f'sqlite3 :memory: ".rea \'|{PLANTED_PUSH}\'"',
+        f"sqlite3 :memory: \".o '|{PLANTED_PUSH}'\" 'select 1;'",
+    ):
+        assert 'could not run' in _reason(_run_hook(cmd, leak)), cmd
+
+
+def test_hook_scans_the_starting_directory_after_a_backgrounded_cd(leak):
+    # `&` runs the whole list or group in the background, so the push runs where the line started
+    for cmd in (
+        'cd .. & git push origin leaky',
+        'cd .. && true & git push origin leaky',
+        'cd .. && git status & git push origin leaky',
+        'cd .. || true & git push origin leaky',
+        'cd .. && true &\nwait\ngit push origin leaky',
+        '{ cd ..; } & git push origin leaky',
+    ):
+        assert 'l.txt:1: phone' in _reason(_run_hook(cmd, leak)), cmd
+
+
+def test_hook_refuses_process_starts_and_interpreters_the_review_found(leak):
+    for cmd in (
+        """python3 -c 'from os import system as s; s("git push origin leaky")'""",
+        """python3 -c 'import os; f = os.system; f("git push origin leaky")'""",
+        """python3 -c 'import os; getattr(os, "system")("git push origin leaky")'""",
+        """python3 -c 'import importlib; importlib.import_module("os").system("git push origin leaky")'""",
+        """python3 -c 'import os; os.system("g\\it push origin leaky")'""",
+        """python3 -c 'import os; os.system("git${IFS}push origin leaky")'""",
+        """python3 -c 'import os; os.system("\\u0067it push origin leaky")'""",
+        """perl -e 'readpipe("git push origin leaky")'""",
+        """perl5.34 -e 'system("git push origin leaky")'""",
+        """ruby -e 'Kernel.send(:system, "git push origin leaky")'""",
+        """awk 'BEGIN { c = "git push origin leaky"; print "" | c }'""",
+        """osascript -l JavaScript -e 'app.doShellScript("git push origin leaky")'""",
+        "tclsh <<'EOF'\nexec git push origin leaky\nEOF",
+        "ed <<'EOF'\n!git push origin leaky\nq\nEOF",
+        "irb <<'EOF'\nsystem('git push origin leaky')\nEOF",
+        "make -f <(printf 'all:\\n\\tgit push origin leaky\\n')",
+        "make -f /dev/fd/3 3<<'EOF'\nall:\n\tgit push origin leaky\nEOF",
+        'perl -MIPC::Open2 -e \'open2(my $o, my $i, "git push origin leaky")\'',
+        'ruby -e \'open("|git push origin leaky")\'',
+        'lua -e \'os.execute("git push origin leaky")\'',
+        "python3 - <<'EOF'\nimport os; os.system(\"g''it push origin leaky\")\nEOF",
+        "sqlite3 :memory: <<'EOF'\n.out |git push origin leaky\nselect 1;\nEOF",
+        "sqlite3 :memory: <<'EOF'\n.imp '|git push origin leaky' t\nEOF",
+        # the accepted cost: an awk search for git that also pipes its output to a command
+        """awk '/git|gh/ {print | "sort"}' leak.md""",
+    ):
+        assert 'could not run' in _reason(_run_hook(cmd, leak)), cmd

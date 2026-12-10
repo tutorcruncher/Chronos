@@ -46,27 +46,44 @@ GIT_TEXT = re.compile(
     r"|['\"](?:git|gh)['\"]\s*,"  # a program run in list form: ['git', 'push']
 )
 # Interpreters whose inline program (-c, -e, a heredoc) may run git: refused when it starts a process and names git
-INTERPRETER = re.compile(r'^(?:python[\d.]*|node|nodejs|ruby|perl|php|deno|bun|osascript|g?awk|mawk|nawk)$')
-# make reads its makefile from stdin: `-f -`, `-f-`, `--file=-`, `-f /dev/fd/0`
-MAKEFILE_FROM_STDIN = re.compile(r'^(?:-f|--file=|--makefile=)?(?:-|/dev/stdin|/dev/fd/0)$')
+INTERPRETER = re.compile(
+    r'^(?:(?:python|node|nodejs|ruby|irb|perl|php|lua|luajit|julia)[\d.]*|deno|bun|osascript|g?awk|mawk|nawk'
+    r'|tclsh[\d.]*|wish[\d.]*|expect|Rscript|R|pwsh|powershell|ed|ex|dc)$'
+)
+# the kind of an interpreter, which picks its extra process starts below
+RUNNER_KIND = {'nodejs': 'node', 'irb': 'ruby', 'luajit': 'lua', 'tclsh': 'tcl', 'wish': 'tcl', 'expect': 'tcl'}
+RUNNER_KIND.update({'Rscript': 'r', 'R': 'r', 'powershell': 'pwsh', 'ed': 'bang', 'ex': 'bang', 'dc': 'bang'})
+# make reads its makefile from stdin or the line: `-f -`, `--file=-`, `-f /dev/fd/3`, `-f <(printf ...)`
+MAKEFILE_FROM_STDIN = re.compile(r'^(?:-f|--file=|--makefile=)?(?:-|/dev/stdin|/dev/fd/\d+|/proc/self/fd/\d+|<\()')
 # a call that starts a process, so prose that only names `system` or `exec` is not one
 RUNS_PROCESS = re.compile(
-    r'\b(?:subprocess\.\w|(?:import|from)\s+subprocess\b|__import__\s*\(\s*[\'"]subprocess|'
-    r'os\.(?:system|popen|exec\w*|spawn\w*|posix_spawn\w*)\s*\(|pty\.spawn|'
-    r'create_subprocess_\w+|pexpect\.|child_process|(?:exec|execFile|spawn)(?:Sync)?\(|execa\s*\(|Popen\s*\(|'
-    r'IO\.popen|Open3\.|(?:shell_exec|passthru|proc_open|popen)\s*\(|Bun\.(?:spawn|\$)|Deno\.(?:Command|run)\b|'
-    r'do shell script)'
+    r'\b(?:subprocess\b|os\.(?:system|popen|exec\w*|spawn\w*|posix_spawn\w*)\b|pty\.spawn|pexpect\b|'
+    r'from\s+(?:os|posix|pty)\s+import\b|import_module|__import__|child_process|'
+    r'(?:exec|execFile|spawn)(?:Sync)?\(|execa\s*\(|Popen\s*\(|spawn_?[sS]ync|IO\.popen|Open3\.|Kernel\.|'
+    r'(?:Process|PTY)\.spawn|(?:shell_exec|passthru|proc_open|popen)\s*\(|Bun\.(?:spawn|\$)|'
+    r'Deno\.(?:Command|run)\b|do shell script|doShellScript|readpipe|os\.execute|io\.popen|system2\s*\()'
     r"|\b(?:system|exec)(?:\(|\s*\{|\s+[\"'$@]|\s+\(\s*[\"'$@]|\s+q[qwx]?\b)"
+    r'|IPC::|\bopen[23]\s*\('  # perl -MIPC::Open2
+    # a process start named as data: `getattr(os, "system")`, ruby `send(:system, ...)`
+    r'|[\'\":](?:system|popen|spawn\w*|exec[lv]?\w*|Popen|check_output|check_call|getoutput)\b[\'\"]?'
 )
 # perl, ruby and php also run a command in backticks, qx() or %x(); awk pipes to one
 RUNS_PROCESS_BY = {
-    'perl': re.compile(r'`\s*(?:[\w./-]*/)?(?:git|gh)\b|\bqx\b' r"|\bopen\b[^;]{0,500}?(?:\|\s*[\"']|[\"']\s*-?\|)"),
-    'ruby': re.compile(r'`\s*(?:[\w./-]*/)?(?:git|gh)\b|%x'),
+    'perl': re.compile(
+        r'`\s*(?:[\w./-]*/)?(?:git|gh)\b|\bqx\b' r"|\bopen\b(?:(?!\bopen\b)[^;]){0,500}?(?:\|\s*[\"']|[\"']\s*-?\|)"
+    ),
+    'ruby': re.compile(r'`\s*(?:[\w./-]*/)?(?:git|gh)\b|%x|\bopen\s*\(?\s*["\']\|'),
     'php': re.compile(r'`\s*(?:[\w./-]*/)?(?:git|gh)\b'),
-    'awk': re.compile(r"\|\s*getline|\|\s*[\"']"),
-    'sqlite': re.compile(r"(?:^|[\s'\"])\.(?:sh|shell|system|output|once|import)\b"),
+    'awk': re.compile(r'\bprintf?\b[^;{}\n]*\||\|&?\s*getline|\|&'),  # `print x | "sort"`, `print x | cmd`
+    'tcl': re.compile(r'\b(?:exec|spawn)\s|\bopen\s*["{]?\s*\|'),
+    'julia': re.compile(r'`|\brun\s*\('),
+    'pwsh': re.compile(r'[\s\S]'),  # it runs a command by name
+    'bang': re.compile(r'!'),  # `!git push` runs a shell command
+    'sqlite': re.compile(r"(?:^|[\s'\"])\.(?:s[hy]|o|i|re|ex)[a-z]*\b|\bedit\s*\("),
     'make': re.compile(r'[\s\S]'),  # every recipe runs a command
 }
+# git or gh as any shell or make recipe may run it: `true;git`, `@git`, `\\git`, `/usr/libexec/git-core/git-push`
+RUNNER_GIT = re.compile(r'(?<![\w.])(?:git|gh)(?!\w)')
 GIT_NAME = re.compile(r"(?:^|[\s'\"`(\[{<,/|=])(?:git|gh)(?=$|[\s'\"`)\]}>,;])")
 # Run the program named in a variable: PAGER='git push' git log
 PROGRAM_ENV = {
@@ -722,14 +739,18 @@ def _written(cmd: Command, depth: int) -> list[str]:
 
 
 # printf and echo -e escapes: `\tgit`, `g\151t`, `g\x69t`
-ESCAPE = re.compile(r'\\(?:([0-7]{1,3})|x([0-9a-fA-F]{1,2})|[a-zA-Z])')
+ESCAPE = re.compile(r'\\(?:([0-7]{1,3})|x([0-9a-fA-F]{1,2})|u([0-9a-fA-F]{4})|[a-zA-Z])')
 
 
 def _unescape(text: str) -> str:
-    """The text with printf escapes read: an octal or hex escape is its character, any other a space."""
-    return ESCAPE.sub(
-        lambda m: chr(int(m.group(1), 8)) if m.group(1) else chr(int(m.group(2), 16)) if m.group(2) else ' ', text
-    )
+    """The text with escapes read: an octal, hex or `\\u` escape is its character, any other a space."""
+
+    def read(m: re.Match) -> str:
+        if m.group(1):
+            return chr(int(m.group(1), 8))
+        return chr(int(m.group(2) or m.group(3), 16)) if m.group(2) or m.group(3) else ' '
+
+    return ESCAPE.sub(read, text)
 
 
 def _command_name(text: str) -> str:
@@ -966,10 +987,22 @@ class Scanner:
     def scan(self, commands: list[Command], scope: tuple, depth: int) -> None:
         if depth > MAX_DEPTH:
             raise ScanError('commands nested too deeply to check')
+        braces = 0  # open `{`, loops, `if` and `case`: `&` after the closing word sends all of it
         for i, cmd in enumerate(commands):
             full = scope + cmd.scope
+            if not braces and (i == 0 or commands[i - 1].after in (';', '&')):  # a new list starts here
+                start = (full, self.cwd(full))
+            for w in cmd.words:  # its leading reserved words
+                opens, closes = w.text in ('{', 'do', 'if', 'case'), w.text in ('}', 'done', 'fi', 'esac')
+                if not (opens or closes or w.text in RESERVED):
+                    break
+                braces = max(0, braces + opens - closes)
             self.scan_command(cmd, full, depth)
             self.line += _written(cmd, depth)
+            if cmd.after == '&' and not braces:
+                # `cd x && true & git push`: the list ran in the background, so the push runs where it started
+                self.cwd_by_scope[start[0]] = start[1]
+                self.cd_in_chain.discard(start[0])
             after = commands[i + 1] if i + 1 < len(commands) else None
             # `a && cd x || exit 1` stops the line when the cd did not run; `|| (exit 1)` only ends a subshell
             stops = (
@@ -1072,9 +1105,9 @@ class Scanner:
         if name in ('exit', 'return') and cmd.before == '||':
             self.cd_in_chain.discard(scope)  # `a && cd x || exit 1`: what runs next runs in x
         if name in ('cd', 'pushd', 'popd'):
-            if cmd.pipe_last or cmd.before == '||' or cmd.after == '&' or self.branch:
+            if cmd.pipe_last or cmd.before == '||' or self.branch:
                 # bash runs a piped cd in a subshell and zsh in this shell; `cd a || cd b` and a cd in a
-                # branch may or may not run; `cd x &` runs in the background, not in this shell
+                # branch may or may not run
                 self.cwd_by_scope[scope] = None
             elif not cmd.piped:  # a pipeline runs each command in a subshell
                 self.change_dir(name, args, scope, cwd)
@@ -1095,7 +1128,8 @@ class Scanner:
         head = words if k is None else words[:k]  # `gh pr create --title node` names no interpreter
         interpreter = next((i for i, w in enumerate(head) if INTERPRETER.match(os.path.basename(w.text))), None)
         if interpreter is not None:
-            self.runners.add(re.sub(r'^[gmn](?=awk)|[\d.]+$', '', os.path.basename(words[interpreter].text)))
+            kind = re.sub(r'^[gmn](?=awk)|[\d.]+$', '', os.path.basename(words[interpreter].text))
+            self.runners.add(RUNNER_KIND.get(kind, kind))
         man = next((i for i, w in enumerate(head) if os.path.basename(w.text) == 'man'), None)
         run = os.path.basename(words[_run_index(words)].text) if _run_index(words) < len(words) else ''
         if run in ('make', 'gmake') and any(MAKEFILE_FROM_STDIN.match(w.text) for w in words):
@@ -1165,13 +1199,16 @@ class Scanner:
         """A line that runs an interpreter (python, node, ruby, perl, php, deno, bun, osascript, awk, sqlite3,
         `make -f -`) is refused when its text, anywhere, both starts a process and names git or gh. The text
         may reach the interpreter as its code, its stdin or its arguments, through a pipe, a variable, a
-        function or a redirect, so the hook does not follow it: the whole line counts."""
+        function or a redirect, so the hook does not follow it: the whole line counts. Text the line does not
+        contain is not seen: a file, a git object (`git show x:p.py | python3`), an environment variable set
+        outside the line, or text the program decodes itself (base64, rot13)."""
         if not self.runners:
             return
-        joined = [' '.join(self.line), ''.join(self.line), '\n'.join(self.line)]
+        joined = [' '.join(self.line), ''.join(self.line)]  # `os.sys` `tem(` split across words
+        joined += [re.sub(r"\\|''|\"\"|``|\$\{[^}]*\}|\$\(\s*\)", '', t) for t in joined]
         extras = [RUNS_PROCESS_BY[k] for k in self.runners if k in RUNS_PROCESS_BY]
-        for t in joined + [_unescape(t) for t in joined]:
-            if GIT_NAME.search(t) and (RUNS_PROCESS.search(t) or any(x.search(t) for x in extras)):
+        for t in dict.fromkeys(joined + [_unescape(t) for t in joined]):
+            if RUNNER_GIT.search(t) and (RUNS_PROCESS.search(t) or any(x.search(t) for x in extras)):
                 names = ', '.join(sorted(self.runners))
                 raise ScanError(
                     f'the line runs {names} and its text starts a process and names git or gh, which the hook '

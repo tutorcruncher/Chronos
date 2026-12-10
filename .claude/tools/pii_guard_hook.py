@@ -38,20 +38,23 @@ A file whose text the command wrote is trusted only until such a command runs. A
 makes counts as HEAD only when it does not exist yet; an annotated tag's message is scanned. After a `cd`
 that may not run (after `||`; inside `if`, a loop or `case` until its end; in `a && cd x` once the `&&`
 chain ends, unless `|| exit` or `|| return` follows in the same shell; or to a directory that does not
-exist without `&&`), the directory counts as unknown. `GIT` counts as git, as macOS runs it.
+exist without `&&`), the directory counts as unknown. A list or group sent to the background with `&`
+(`cd x && make &`) leaves the directory where it was. `GIT` counts as git, as macOS runs it.
 
 Text the hook cannot see is refused instead of trusted: stdin that is not a heredoc, a here-string or a
 `< file` redirect; a text flag, file path, `cd` target or command name filled from a variable or command it
 cannot resolve; `xargs` or `find -exec` into a write; a shell reading its script from a pipe; a git or gh
 command handed as text to another program (`trap '...' EXIT`, `git rebase -x`) except to a search
 (`grep`, `sed`, `awk '/git push/'`, also behind `timeout`, `env` or `find -exec`); a line that runs an
-interpreter (python, node, ruby, perl, php, deno, bun, osascript, awk, sqlite3 or `make -f -`) when the
-line's text, anywhere, both starts a process and names git or gh: text reaches an interpreter through its
-code, its stdin, a pipe, a group, a variable, a function or a redirect, so the whole line counts (a `$(...)`
-counts as the text its commands write, git and gh count by their arguments such as `--format`, and printf
-escapes such as `\tgit` are read); `man -P`, also behind a wrapper; a pager, editor or ssh
-program variable that names git or gh, set before the command, with `export` or with `env`; a `trap` whose
-command, past wrappers, is git, gh, `eval`, `source`, a shell or a name it cannot resolve; a git subcommand
+interpreter (python, node, ruby, perl, php, lua, tcl, R, julia, PowerShell, deno, bun, osascript, awk, ed,
+sqlite3, or make with a makefile from stdin or the line) when the line's text, anywhere, both starts a process
+and names git or gh: text reaches an interpreter through its code, its stdin, a pipe, a group, a variable, a
+function or a redirect, so the whole line counts (a `$(...)` counts as the text its commands write, git and gh
+count by their arguments such as `--format`, and printf escapes such as `\tgit` are read; text the line does
+not contain, such as a file, a git object or an environment variable, is not seen); `man -P`, also behind a
+wrapper; a pager, editor or ssh program variable that names git or gh, set before the command, with `export`
+or with `env`; a `trap` whose command, past wrappers, is git, gh, `eval`, `source`, a shell or a name it
+cannot resolve; a git subcommand
 or alias chain it does not know (`git send-pack`); a command name that is a pattern (`gi[t]`); and GIT_DIR,
 GIT_WORK_TREE, GIT_INDEX_FILE, GIT_CONFIG_*, `--config-env` or `git -c alias.*|remote.*|push.*` (and other keys
 that run a program, such as core.pager or core.editor) changing what git does. The denylist is read from
@@ -60,9 +63,9 @@ that run a program, such as core.pager or core.editor) changing what git does. T
 A hit, or a scan that cannot run (unreadable file, no remote-tracking ref, git failure, a crash, bad hook
 input), returns a `deny` decision with the `path:line: rule` list. Values are never printed. A script file
 run by the command (`bash script.sh`) is not read, and blocks a later write in the same line: the /pr-uat
-scripts that publish scan their own output. A command whose text, with quotes and backslashes removed, never
-names git or gh is not parsed: a name built at run time (a variable from the shell profile, `$(printf ...)`)
-is not caught.
+scripts that publish scan their own output. A command whose text, with quotes and backslashes removed or
+with printf escapes read, never names git or gh is not parsed: a name built at run time (a variable from the
+shell profile, `$(printf ...)`) is not caught.
 Standard library only, Python 3.9+; pii_guard.py and pii_scan.py are imported from the same directory.
 """
 
@@ -84,12 +87,12 @@ def _deny(reason: str) -> None:
 
 def mentions_git_or_gh(command: str) -> bool:
     """Whether the command may run git or gh: `g\\it`, `'g'it`, a line continuation, a printf escape such as
-    `\\ngit` or `g\\151t`, and a glob such as `gi[t]` still spell it."""
+    `\\ngit`, `g\\151t` or `\\u0067it`, and a glob such as `gi[t]` still spell it."""
     plain = re.sub(r'[\'"\\]', '', command.replace('\\\n', ''))
     # `printf 'true\ngit push' | bash`: an escape before the name is also a break
     spaced = re.sub(
-        r'\\(?:([0-7]{1,3})|x([0-9a-fA-F]{1,2})|[a-zA-Z])',  # `\tgit`, `g\151t`, `g\x69t`
-        lambda m: chr(int(m.group(1), 8)) if m.group(1) else chr(int(m.group(2), 16)) if m.group(2) else ' ',
+        r'\\(?:([0-7]{1,3})|x([0-9a-fA-F]{1,2})|u([0-9a-fA-F]{4})|[a-zA-Z])',  # `\tgit`, `g\151t`, `\u0067it`
+        lambda m: chr(int(m.group(1), 8)) if m.group(1) else chr(int(m.group(2) or m.group(3) or '20', 16)),
         command,
     )
     if MENTIONS_GIT_OR_GH.search(plain) or MENTIONS_GIT_OR_GH.search(spaced) or ANSI_C_ESCAPE.search(command):
