@@ -27,12 +27,13 @@ To set up the Chronos system locally follow these steps:
 2. Install the requirements by running `make install-dev`
 3. Create a `.env` file in the root of the project with the following content:
 
-Set pg_dsn and test_pg_dsn 
-You will need to export dev_mode = True to create tables
+Set pg_dsn and test_pg_dsn
 
 4. Create the DB in Postgres by calling `make reset-db` (drops/creates the DBs and runs `make migrate`)
 5. Start the server using `make run-server-dev`
 6. Start the celery worker with `make run-worker`
+7. Start the dispatcher with `make run-dispatcher` (round-robin is on by default; without it, TC2 webhooks are
+   queued and never sent)
 
 # Database migrations
 
@@ -50,8 +51,12 @@ DSN from `chronos.settings` (`pg_dsn`, or `test_pg_dsn` when `TESTING`), so you 
 
 > **Adopting Alembic on a pre-existing live DB:** if the `webhookendpoint`/`webhooklog` tables were
 > created by the old `create_all` path (no `alembic_version` table yet), baseline the DB once with
-> `alembic stamp head` instead of `alembic upgrade head`, so Alembic records the current revision
-> without trying to re-create existing tables. Fresh databases just use `make migrate`.
+> `alembic stamp` and the revision its tables already match, then run `make migrate` for the rest. A
+> `webhookendpoint` table that still has `branch_id` matches `1cefaa1e870b`; one that already has
+> `provider`, `org_id` and `bobbin_id` matches `d86426f71dca`. `alembic stamp head` would record the
+> Bobbin revision without running it. A table that got the Bobbin columns by hand keeps a default on
+> `provider` that the revision drops; `ALTER TABLE webhookendpoint ALTER COLUMN provider DROP DEFAULT`
+> removes it. Fresh databases just use `make migrate`.
 
 # SetUp a new live system
 To set up the Chronos system in render follow these steps:
@@ -61,6 +66,8 @@ To set up the Chronos system in render follow these steps:
     * A Redis database
     * A web service
     * A worker service
+    * A dispatcher worker service (`use_round_robin` is on by default, and only this worker starts the
+      loop that moves queued webhooks to the worker)
 2. Setup web service:
     * Set to build from this repo and deploy from master branch
     * Set `make install` as the build command
@@ -72,16 +79,23 @@ To set up the Chronos system in render follow these steps:
     * Set to build from this repo and deploy from master branch
     * Set `make install` as the build command
     * Set `make run-worker` as the start command
-4. Setup a Postgres instance
-5. Setup a Redis instance
-6. Return to environment variables on web service and set the following:
+4. Setup dispatcher service:
+    * Set to build from this repo and deploy from master branch
+    * Set `make install` as the build command
+    * Set `make run-dispatcher` as the start command (one instance only)
+5. Setup a Postgres instance
+6. Setup a Redis instance
+7. Return to environment variables on web service and set the following:
     * HOST
     * PORT
-    * logfire_token
     * tc2_shared_key
-7. Setup shared environment variables from internally created postgres and redis instance
+8. Setup shared environment variables from internally created postgres and redis instance
     * pg_dsn
     * redis_url
+9. Set `logfire_token` and `sentry_dsn` on the web, worker and dispatcher services: each process reports
+   its own errors and alerts (the dispatcher's late-job alert, the worker's "Queue is too long")
+10. Set `tc2_shared_key` on the worker service too, and optionally `tc2_endpoint_disabled_url` there: the
+    worker posts the auto-disable callback to that URL with `tc2_shared_key` as its Bearer token
 
 # Bobbin webhooks
 
@@ -99,28 +113,16 @@ delivery task, signing, retries, auto-disable, and log cleanup — is shared. Au
 are per-provider: TC2 posts to `tc2_endpoint_disabled_url`, Bobbin to `bobbin_endpoint_disabled_url`
 (unset ⇒ the endpoint is disabled silently).
 
+Alembic revision `d86426f71dca` (in `migrations/versions/`) adds the Bobbin columns. It adds
+`provider` (existing rows get `'tutorcruncher'`) and `bobbin_id`, renames `branch_id` to `org_id`,
+makes `tc_id` nullable and adds the `uq_org_bobbin` constraint. `webhooklog` is unchanged: Bobbin
+deliveries log into it as-is. `make migrate` applies the revision as the web service's pre-deploy
+command, before the new code starts, so no manual DDL is needed. The rename is not
+backward-compatible: the old web and worker code read `branch_id` until their new code is live.
+
 When deploying to an existing live system:
 
-> **⚠️ Migrate before you deploy.** The new code reads `provider`/`org_id`/`bobbin_id` on every send
-> and CRUD route, but Chronos has no Alembic and `create_all` never `ALTER`s an existing table. The
-> `branch_id`→`org_id` rename is **not backward-compatible with the currently-running code**: the old
-> code references `branch_id`, the new code references `org_id`, so there is no column name that
-> satisfies both. Render fires all deploy hooks together on a git tag with no release phase, so if you
-> push the tag first the table still has `branch_id` and no `provider`/`bobbin_id` — every webhook
-> delivery and endpoint CRUD 500s, and the `org_id` lookup sequential-scans until `uq_org_bobbin`
-> exists. Run the DDL against prod **before** the tag, and do the cutover during low traffic (the old
-> code breaks the moment `branch_id` is renamed, so the migrate→deploy gap is a brief downtime window).
-
-1. **Manually migrate the live `webhookendpoint` table** against the prod DSN, before pushing the tag
-   that triggers the deploy. Existing rows are all TC2, so the one-off `DEFAULT` backfills them
-   correctly (the model field itself is required):
-   - `ALTER TABLE webhookendpoint ADD COLUMN provider varchar NOT NULL DEFAULT 'tutorcruncher';`
-   - `ALTER TABLE webhookendpoint RENAME COLUMN branch_id TO org_id;`
-   - `ALTER TABLE webhookendpoint ADD COLUMN bobbin_id integer;`
-   - `ALTER TABLE webhookendpoint ALTER COLUMN tc_id DROP NOT NULL;`
-   - `ALTER TABLE webhookendpoint ADD CONSTRAINT uq_org_bobbin UNIQUE (org_id, bobbin_id);`
-
-   (`webhooklog` is unchanged — Bobbin deliveries log into it as-is.)
-2. Push the tag to deploy the code (the unified model lives in `chronos/sql_models.py`).
-3. Set `bobbin_shared_key` (and optionally `bobbin_endpoint_disabled_url`) as environment variables on
-   the **web and worker** services.
+1. Set `bobbin_shared_key` (and optionally `bobbin_endpoint_disabled_url`) as environment variables on
+   the **web and worker** services. The running code ignores settings it does not know. Until the key
+   is set, `/bobbin/*` accepts the default key in `chronos/settings.py`, which is public.
+2. Push the tag during low traffic. The web pre-deploy command runs the migration.

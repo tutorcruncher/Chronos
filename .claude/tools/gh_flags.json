@@ -1,0 +1,3684 @@
+{
+ "aliases": {
+  "alias ls": "alias list",
+  "cache ls": "cache list",
+  "codespace ls": "codespace list",
+  "config ls": "config list",
+  "cs ls": "codespace list",
+  "discussion ls": "discussion list",
+  "ext ls": "extension list",
+  "ext uninstall": "extension remove",
+  "extension ls": "extension list",
+  "extension uninstall": "extension remove",
+  "extensions ls": "extension list",
+  "extensions uninstall": "extension remove",
+  "gist ls": "gist list",
+  "gist new": "gist create",
+  "gpg-key ls": "gpg-key list",
+  "issue ls": "issue list",
+  "issue new": "issue create",
+  "label ls": "label list",
+  "org ls": "org list",
+  "pr co": "pr checkout",
+  "pr ls": "pr list",
+  "pr new": "pr create",
+  "project ls": "project list",
+  "release ls": "release list",
+  "release new": "release create",
+  "repo ls": "repo list",
+  "repo new": "repo create",
+  "rs ls": "ruleset list",
+  "ruleset ls": "ruleset list",
+  "run ls": "run list",
+  "secret ls": "secret list",
+  "secret remove": "secret delete",
+  "skill add": "skill install",
+  "skill ls": "skill list",
+  "skill show": "skill preview",
+  "skills add": "skill install",
+  "skills ls": "skill list",
+  "skills show": "skill preview",
+  "ssh-key ls": "ssh-key list",
+  "variable ls": "variable list",
+  "variable remove": "variable delete",
+  "workflow ls": "workflow list"
+ },
+ "flags": {
+  "agent-task create": {
+   "--base": [
+    "-b",
+    "string"
+   ],
+   "--custom-agent": [
+    "-a",
+    "string"
+   ],
+   "--from-file": [
+    "-F",
+    "file"
+   ],
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ]
+  },
+  "agent-task list": {
+   "--jq": [
+    "-q",
+    "expression"
+   ],
+   "--json": [
+    "",
+    "fields"
+   ],
+   "--limit": [
+    "-L",
+    "int"
+   ],
+   "--template": [
+    "-t",
+    "string"
+   ]
+  },
+  "agent-task view": {
+   "--jq": [
+    "-q",
+    "expression"
+   ],
+   "--json": [
+    "",
+    "fields"
+   ],
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ],
+   "--template": [
+    "-t",
+    "string"
+   ]
+  },
+  "alias delete": {},
+  "alias import": {},
+  "alias list": {},
+  "alias set": {},
+  "api": {
+   "--cache": [
+    "",
+    "duration"
+   ],
+   "--field": [
+    "-F",
+    "key=value"
+   ],
+   "--header": [
+    "-H",
+    "key:value"
+   ],
+   "--hostname": [
+    "",
+    "string"
+   ],
+   "--input": [
+    "",
+    "file"
+   ],
+   "--jq": [
+    "-q",
+    "string"
+   ],
+   "--method": [
+    "-X",
+    "string"
+   ],
+   "--preview": [
+    "-p",
+    "strings"
+   ],
+   "--raw-field": [
+    "-f",
+    "key=value"
+   ],
+   "--template": [
+    "-t",
+    "string"
+   ]
+  },
+  "attestation download": {
+   "--digest-alg": [
+    "-d",
+    "string"
+   ],
+   "--hostname": [
+    "",
+    "string"
+   ],
+   "--limit": [
+    "-L",
+    "int"
+   ],
+   "--owner": [
+    "-o",
+    "string"
+   ],
+   "--predicate-type": [
+    "",
+    "string"
+   ],
+   "--repo": [
+    "-R",
+    "string"
+   ]
+  },
+  "attestation trusted-root": {
+   "--hostname": [
+    "",
+    "string"
+   ],
+   "--tuf-root": [
+    "",
+    "string"
+   ],
+   "--tuf-url": [
+    "",
+    "string"
+   ]
+  },
+  "attestation verify": {
+   "--bundle": [
+    "-b",
+    "string"
+   ],
+   "--cert-identity": [
+    "",
+    "string"
+   ],
+   "--cert-identity-regex": [
+    "-i",
+    "string"
+   ],
+   "--cert-oidc-issuer": [
+    "",
+    "string"
+   ],
+   "--custom-trusted-root": [
+    "",
+    "string"
+   ],
+   "--digest-alg": [
+    "-d",
+    "string"
+   ],
+   "--format": [
+    "",
+    "string"
+   ],
+   "--hostname": [
+    "",
+    "string"
+   ],
+   "--jq": [
+    "-q",
+    "expression"
+   ],
+   "--limit": [
+    "-L",
+    "int"
+   ],
+   "--owner": [
+    "-o",
+    "string"
+   ],
+   "--predicate-type": [
+    "",
+    "string"
+   ],
+   "--repo": [
+    "-R",
+    "string"
+   ],
+   "--signer-digest": [
+    "",
+    "string"
+   ],
+   "--signer-repo": [
+    "",
+    "string"
+   ],
+   "--signer-workflow": [
+    "",
+    "string"
+   ],
+   "--source-digest": [
+    "",
+    "string"
+   ],
+   "--source-ref": [
+    "",
+    "string"
+   ],
+   "--template": [
+    "-t",
+    "string"
+   ]
+  },
+  "auth login": {
+   "--git-protocol": [
+    "-p",
+    "string"
+   ],
+   "--hostname": [
+    "-h",
+    "string"
+   ],
+   "--scopes": [
+    "-s",
+    "strings"
+   ]
+  },
+  "auth logout": {
+   "--hostname": [
+    "-h",
+    "string"
+   ],
+   "--user": [
+    "-u",
+    "string"
+   ]
+  },
+  "auth refresh": {
+   "--hostname": [
+    "-h",
+    "string"
+   ],
+   "--remove-scopes": [
+    "-r",
+    "strings"
+   ],
+   "--scopes": [
+    "-s",
+    "strings"
+   ]
+  },
+  "auth setup-git": {
+   "--hostname": [
+    "-h",
+    "string"
+   ]
+  },
+  "auth status": {
+   "--hostname": [
+    "-h",
+    "string"
+   ],
+   "--jq": [
+    "",
+    "expression"
+   ],
+   "--json": [
+    "",
+    "fields"
+   ],
+   "--template": [
+    "",
+    "string"
+   ]
+  },
+  "auth switch": {
+   "--hostname": [
+    "-h",
+    "string"
+   ],
+   "--user": [
+    "-u",
+    "string"
+   ]
+  },
+  "auth token": {
+   "--hostname": [
+    "-h",
+    "string"
+   ],
+   "--user": [
+    "-u",
+    "string"
+   ]
+  },
+  "browse": {
+   "--branch": [
+    "-b",
+    "string"
+   ],
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ]
+  },
+  "cache delete": {
+   "--ref": [
+    "-r",
+    "string"
+   ],
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ]
+  },
+  "cache list": {
+   "--jq": [
+    "-q",
+    "expression"
+   ],
+   "--json": [
+    "",
+    "fields"
+   ],
+   "--key": [
+    "-k",
+    "string"
+   ],
+   "--limit": [
+    "-L",
+    "int"
+   ],
+   "--order": [
+    "-O",
+    "string"
+   ],
+   "--ref": [
+    "-r",
+    "string"
+   ],
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ],
+   "--sort": [
+    "-S",
+    "string"
+   ],
+   "--template": [
+    "-t",
+    "string"
+   ]
+  },
+  "co": {
+   "--branch": [
+    "-b",
+    "string"
+   ],
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ],
+   "--worktree": [
+    "",
+    "path"
+   ]
+  },
+  "codespace code": {
+   "--codespace": [
+    "-c",
+    "string"
+   ],
+   "--repo": [
+    "-R",
+    "string"
+   ],
+   "--repo-owner": [
+    "",
+    "string"
+   ]
+  },
+  "codespace cp": {
+   "--codespace": [
+    "-c",
+    "string"
+   ],
+   "--profile": [
+    "-p",
+    "string"
+   ],
+   "--repo": [
+    "-R",
+    "string"
+   ],
+   "--repo-owner": [
+    "",
+    "string"
+   ]
+  },
+  "codespace create": {
+   "--branch": [
+    "-b",
+    "string"
+   ],
+   "--devcontainer-path": [
+    "",
+    "string"
+   ],
+   "--display-name": [
+    "-d",
+    "string"
+   ],
+   "--idle-timeout": [
+    "",
+    "duration"
+   ],
+   "--location": [
+    "-l",
+    "string"
+   ],
+   "--machine": [
+    "-m",
+    "string"
+   ],
+   "--repo": [
+    "-R",
+    "string"
+   ],
+   "--retention-period": [
+    "",
+    "duration"
+   ]
+  },
+  "codespace delete": {
+   "--codespace": [
+    "-c",
+    "string"
+   ],
+   "--days": [
+    "",
+    "N"
+   ],
+   "--org": [
+    "-o",
+    "login"
+   ],
+   "--repo": [
+    "-R",
+    "string"
+   ],
+   "--repo-owner": [
+    "",
+    "string"
+   ],
+   "--user": [
+    "-u",
+    "username"
+   ]
+  },
+  "codespace edit": {
+   "--codespace": [
+    "-c",
+    "string"
+   ],
+   "--display-name": [
+    "-d",
+    "string"
+   ],
+   "--machine": [
+    "-m",
+    "string"
+   ],
+   "--repo": [
+    "-R",
+    "string"
+   ],
+   "--repo-owner": [
+    "",
+    "string"
+   ]
+  },
+  "codespace jupyter": {
+   "--codespace": [
+    "-c",
+    "string"
+   ],
+   "--repo": [
+    "-R",
+    "string"
+   ],
+   "--repo-owner": [
+    "",
+    "string"
+   ]
+  },
+  "codespace list": {
+   "--jq": [
+    "-q",
+    "expression"
+   ],
+   "--json": [
+    "",
+    "fields"
+   ],
+   "--limit": [
+    "-L",
+    "int"
+   ],
+   "--org": [
+    "-o",
+    "login"
+   ],
+   "--repo": [
+    "-R",
+    "string"
+   ],
+   "--template": [
+    "-t",
+    "string"
+   ],
+   "--user": [
+    "-u",
+    "username"
+   ]
+  },
+  "codespace logs": {
+   "--codespace": [
+    "-c",
+    "string"
+   ],
+   "--repo": [
+    "-R",
+    "string"
+   ],
+   "--repo-owner": [
+    "",
+    "string"
+   ]
+  },
+  "codespace ports": {
+   "--codespace": [
+    "-c",
+    "string"
+   ],
+   "--jq": [
+    "-q",
+    "expression"
+   ],
+   "--json": [
+    "",
+    "fields"
+   ],
+   "--repo": [
+    "-R",
+    "string"
+   ],
+   "--repo-owner": [
+    "",
+    "string"
+   ],
+   "--template": [
+    "-t",
+    "string"
+   ]
+  },
+  "codespace rebuild": {
+   "--codespace": [
+    "-c",
+    "string"
+   ],
+   "--repo": [
+    "-R",
+    "string"
+   ],
+   "--repo-owner": [
+    "",
+    "string"
+   ]
+  },
+  "codespace ssh": {
+   "--codespace": [
+    "-c",
+    "string"
+   ],
+   "--debug-file": [
+    "",
+    "string"
+   ],
+   "--profile": [
+    "",
+    "string"
+   ],
+   "--repo": [
+    "-R",
+    "string"
+   ],
+   "--repo-owner": [
+    "",
+    "string"
+   ],
+   "--server-port": [
+    "",
+    "int"
+   ]
+  },
+  "codespace stop": {
+   "--codespace": [
+    "-c",
+    "string"
+   ],
+   "--org": [
+    "-o",
+    "login"
+   ],
+   "--repo": [
+    "-R",
+    "string"
+   ],
+   "--repo-owner": [
+    "",
+    "string"
+   ],
+   "--user": [
+    "-u",
+    "username"
+   ]
+  },
+  "codespace view": {
+   "--codespace": [
+    "-c",
+    "string"
+   ],
+   "--jq": [
+    "-q",
+    "expression"
+   ],
+   "--json": [
+    "",
+    "fields"
+   ],
+   "--repo": [
+    "-R",
+    "string"
+   ],
+   "--repo-owner": [
+    "",
+    "string"
+   ],
+   "--template": [
+    "-t",
+    "string"
+   ]
+  },
+  "completion": {
+   "--shell": [
+    "-s",
+    "string"
+   ]
+  },
+  "config clear-cache": {},
+  "config get": {
+   "--host": [
+    "-h",
+    "string"
+   ]
+  },
+  "config list": {
+   "--host": [
+    "-h",
+    "string"
+   ]
+  },
+  "config set": {
+   "--host": [
+    "-h",
+    "string"
+   ]
+  },
+  "copilot": {},
+  "discussion comment": {
+   "--body": [
+    "-b",
+    "string"
+   ],
+   "--body-file": [
+    "-F",
+    "string"
+   ],
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ]
+  },
+  "discussion create": {
+   "--body": [
+    "-b",
+    "string"
+   ],
+   "--body-file": [
+    "-F",
+    "string"
+   ],
+   "--category": [
+    "-c",
+    "string"
+   ],
+   "--label": [
+    "-l",
+    "strings"
+   ],
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ],
+   "--title": [
+    "-t",
+    "string"
+   ]
+  },
+  "discussion edit": {
+   "--add-label": [
+    "",
+    "name"
+   ],
+   "--body": [
+    "-b",
+    "string"
+   ],
+   "--body-file": [
+    "-F",
+    "string"
+   ],
+   "--category": [
+    "-c",
+    "string"
+   ],
+   "--remove-label": [
+    "",
+    "name"
+   ],
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ],
+   "--title": [
+    "-t",
+    "string"
+   ]
+  },
+  "discussion list": {
+   "--after": [
+    "",
+    "string"
+   ],
+   "--author": [
+    "-A",
+    "string"
+   ],
+   "--category": [
+    "-c",
+    "string"
+   ],
+   "--jq": [
+    "-q",
+    "expression"
+   ],
+   "--json": [
+    "",
+    "fields"
+   ],
+   "--label": [
+    "-l",
+    "strings"
+   ],
+   "--limit": [
+    "-L",
+    "int"
+   ],
+   "--order": [
+    "",
+    "string"
+   ],
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ],
+   "--search": [
+    "-S",
+    "query"
+   ],
+   "--sort": [
+    "",
+    "string"
+   ],
+   "--state": [
+    "-s",
+    "string"
+   ],
+   "--template": [
+    "-t",
+    "string"
+   ]
+  },
+  "discussion view": {
+   "--after": [
+    "",
+    "string"
+   ],
+   "--jq": [
+    "-q",
+    "expression"
+   ],
+   "--json": [
+    "",
+    "fields"
+   ],
+   "--limit": [
+    "-L",
+    "int"
+   ],
+   "--order": [
+    "",
+    "string"
+   ],
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ],
+   "--template": [
+    "-t",
+    "string"
+   ]
+  },
+  "extension browse": {},
+  "extension create": {
+   "--precompiled": [
+    "",
+    "string"
+   ]
+  },
+  "extension exec": {},
+  "extension install": {
+   "--pin": [
+    "",
+    "string"
+   ]
+  },
+  "extension list": {},
+  "extension remove": {},
+  "extension search": {
+   "--jq": [
+    "-q",
+    "expression"
+   ],
+   "--json": [
+    "",
+    "fields"
+   ],
+   "--license": [
+    "",
+    "strings"
+   ],
+   "--limit": [
+    "-L",
+    "int"
+   ],
+   "--order": [
+    "",
+    "string"
+   ],
+   "--owner": [
+    "",
+    "strings"
+   ],
+   "--sort": [
+    "",
+    "string"
+   ],
+   "--template": [
+    "-t",
+    "string"
+   ]
+  },
+  "extension upgrade": {},
+  "gist clone": {},
+  "gist create": {
+   "--desc": [
+    "-d",
+    "string"
+   ],
+   "--filename": [
+    "-f",
+    "string"
+   ]
+  },
+  "gist delete": {},
+  "gist edit": {
+   "--add": [
+    "-a",
+    "string"
+   ],
+   "--desc": [
+    "-d",
+    "string"
+   ],
+   "--filename": [
+    "-f",
+    "string"
+   ],
+   "--remove": [
+    "-r",
+    "string"
+   ]
+  },
+  "gist list": {
+   "--filter": [
+    "",
+    "expression"
+   ],
+   "--limit": [
+    "-L",
+    "int"
+   ]
+  },
+  "gist rename": {},
+  "gist view": {
+   "--filename": [
+    "-f",
+    "string"
+   ]
+  },
+  "gpg-key add": {
+   "--title": [
+    "-t",
+    "string"
+   ]
+  },
+  "gpg-key delete": {},
+  "gpg-key list": {},
+  "issue close": {
+   "--comment": [
+    "-c",
+    "string"
+   ],
+   "--duplicate-of": [
+    "",
+    "string"
+   ],
+   "--reason": [
+    "-r",
+    "string"
+   ],
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ]
+  },
+  "issue comment": {
+   "--attach": [
+    "",
+    "file"
+   ],
+   "--body": [
+    "-b",
+    "text"
+   ],
+   "--body-file": [
+    "-F",
+    "file"
+   ],
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ]
+  },
+  "issue create": {
+   "--assignee": [
+    "-a",
+    "login"
+   ],
+   "--attach": [
+    "",
+    "file"
+   ],
+   "--blocked-by": [
+    "",
+    "numbers"
+   ],
+   "--blocking": [
+    "",
+    "numbers"
+   ],
+   "--body": [
+    "-b",
+    "string"
+   ],
+   "--body-file": [
+    "-F",
+    "file"
+   ],
+   "--label": [
+    "-l",
+    "name"
+   ],
+   "--milestone": [
+    "-m",
+    "name"
+   ],
+   "--parent": [
+    "",
+    "number"
+   ],
+   "--project": [
+    "-p",
+    "title"
+   ],
+   "--recover": [
+    "",
+    "string"
+   ],
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ],
+   "--template": [
+    "-T",
+    "name"
+   ],
+   "--title": [
+    "-t",
+    "string"
+   ],
+   "--type": [
+    "",
+    "name"
+   ]
+  },
+  "issue delete": {
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ]
+  },
+  "issue develop": {
+   "--base": [
+    "-b",
+    "string"
+   ],
+   "--branch-repo": [
+    "",
+    "string"
+   ],
+   "--name": [
+    "-n",
+    "string"
+   ],
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ],
+   "--worktree": [
+    "",
+    "path"
+   ]
+  },
+  "issue edit": {
+   "--add-assignee": [
+    "",
+    "login"
+   ],
+   "--add-blocked-by": [
+    "",
+    "number"
+   ],
+   "--add-blocking": [
+    "",
+    "number"
+   ],
+   "--add-label": [
+    "",
+    "name"
+   ],
+   "--add-project": [
+    "",
+    "title"
+   ],
+   "--add-sub-issue": [
+    "",
+    "number"
+   ],
+   "--attach": [
+    "",
+    "file"
+   ],
+   "--body": [
+    "-b",
+    "string"
+   ],
+   "--body-file": [
+    "-F",
+    "file"
+   ],
+   "--milestone": [
+    "-m",
+    "name"
+   ],
+   "--parent": [
+    "",
+    "number"
+   ],
+   "--remove-assignee": [
+    "",
+    "login"
+   ],
+   "--remove-blocked-by": [
+    "",
+    "number"
+   ],
+   "--remove-blocking": [
+    "",
+    "number"
+   ],
+   "--remove-label": [
+    "",
+    "name"
+   ],
+   "--remove-project": [
+    "",
+    "title"
+   ],
+   "--remove-sub-issue": [
+    "",
+    "number"
+   ],
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ],
+   "--title": [
+    "-t",
+    "string"
+   ],
+   "--type": [
+    "",
+    "name"
+   ]
+  },
+  "issue list": {
+   "--app": [
+    "",
+    "string"
+   ],
+   "--assignee": [
+    "-a",
+    "string"
+   ],
+   "--author": [
+    "-A",
+    "string"
+   ],
+   "--jq": [
+    "-q",
+    "expression"
+   ],
+   "--json": [
+    "",
+    "fields"
+   ],
+   "--label": [
+    "-l",
+    "strings"
+   ],
+   "--limit": [
+    "-L",
+    "int"
+   ],
+   "--mention": [
+    "",
+    "string"
+   ],
+   "--milestone": [
+    "-m",
+    "string"
+   ],
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ],
+   "--search": [
+    "-S",
+    "query"
+   ],
+   "--state": [
+    "-s",
+    "string"
+   ],
+   "--template": [
+    "-t",
+    "string"
+   ],
+   "--type": [
+    "",
+    "name"
+   ]
+  },
+  "issue lock": {
+   "--reason": [
+    "-r",
+    "string"
+   ],
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ]
+  },
+  "issue pin": {
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ]
+  },
+  "issue reopen": {
+   "--comment": [
+    "-c",
+    "string"
+   ],
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ]
+  },
+  "issue status": {
+   "--jq": [
+    "-q",
+    "expression"
+   ],
+   "--json": [
+    "",
+    "fields"
+   ],
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ],
+   "--template": [
+    "-t",
+    "string"
+   ]
+  },
+  "issue transfer": {
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ]
+  },
+  "issue unlock": {
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ]
+  },
+  "issue unpin": {
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ]
+  },
+  "issue view": {
+   "--jq": [
+    "-q",
+    "expression"
+   ],
+   "--json": [
+    "",
+    "fields"
+   ],
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ],
+   "--template": [
+    "-t",
+    "string"
+   ]
+  },
+  "label clone": {
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ]
+  },
+  "label create": {
+   "--color": [
+    "-c",
+    "string"
+   ],
+   "--description": [
+    "-d",
+    "string"
+   ],
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ]
+  },
+  "label delete": {
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ]
+  },
+  "label edit": {
+   "--color": [
+    "-c",
+    "string"
+   ],
+   "--description": [
+    "-d",
+    "string"
+   ],
+   "--name": [
+    "-n",
+    "string"
+   ],
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ]
+  },
+  "label list": {
+   "--jq": [
+    "-q",
+    "expression"
+   ],
+   "--json": [
+    "",
+    "fields"
+   ],
+   "--limit": [
+    "-L",
+    "int"
+   ],
+   "--order": [
+    "",
+    "string"
+   ],
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ],
+   "--search": [
+    "-S",
+    "string"
+   ],
+   "--sort": [
+    "",
+    "string"
+   ],
+   "--template": [
+    "-t",
+    "string"
+   ]
+  },
+  "licenses": {},
+  "org list": {
+   "--limit": [
+    "-L",
+    "int"
+   ]
+  },
+  "pr checkout": {
+   "--branch": [
+    "-b",
+    "string"
+   ],
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ],
+   "--worktree": [
+    "",
+    "path"
+   ]
+  },
+  "pr checks": {
+   "--interval": [
+    "-i",
+    "int"
+   ],
+   "--jq": [
+    "-q",
+    "expression"
+   ],
+   "--json": [
+    "",
+    "fields"
+   ],
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ],
+   "--template": [
+    "-t",
+    "string"
+   ]
+  },
+  "pr close": {
+   "--comment": [
+    "-c",
+    "string"
+   ],
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ]
+  },
+  "pr comment": {
+   "--attach": [
+    "",
+    "file"
+   ],
+   "--body": [
+    "-b",
+    "text"
+   ],
+   "--body-file": [
+    "-F",
+    "file"
+   ],
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ]
+  },
+  "pr create": {
+   "--assignee": [
+    "-a",
+    "login"
+   ],
+   "--attach": [
+    "",
+    "file"
+   ],
+   "--base": [
+    "-B",
+    "branch"
+   ],
+   "--body": [
+    "-b",
+    "string"
+   ],
+   "--body-file": [
+    "-F",
+    "file"
+   ],
+   "--head": [
+    "-H",
+    "branch"
+   ],
+   "--label": [
+    "-l",
+    "name"
+   ],
+   "--milestone": [
+    "-m",
+    "name"
+   ],
+   "--project": [
+    "-p",
+    "title"
+   ],
+   "--recover": [
+    "",
+    "string"
+   ],
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ],
+   "--reviewer": [
+    "-r",
+    "handle"
+   ],
+   "--template": [
+    "-T",
+    "file"
+   ],
+   "--title": [
+    "-t",
+    "string"
+   ]
+  },
+  "pr diff": {
+   "--color": [
+    "",
+    "string"
+   ],
+   "--exclude": [
+    "-e",
+    "patterns"
+   ],
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ]
+  },
+  "pr edit": {
+   "--add-assignee": [
+    "",
+    "login"
+   ],
+   "--add-label": [
+    "",
+    "name"
+   ],
+   "--add-project": [
+    "",
+    "title"
+   ],
+   "--add-reviewer": [
+    "",
+    "login"
+   ],
+   "--attach": [
+    "",
+    "file"
+   ],
+   "--base": [
+    "-B",
+    "branch"
+   ],
+   "--body": [
+    "-b",
+    "string"
+   ],
+   "--body-file": [
+    "-F",
+    "file"
+   ],
+   "--milestone": [
+    "-m",
+    "name"
+   ],
+   "--remove-assignee": [
+    "",
+    "login"
+   ],
+   "--remove-label": [
+    "",
+    "name"
+   ],
+   "--remove-project": [
+    "",
+    "title"
+   ],
+   "--remove-reviewer": [
+    "",
+    "login"
+   ],
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ],
+   "--title": [
+    "-t",
+    "string"
+   ]
+  },
+  "pr list": {
+   "--app": [
+    "",
+    "string"
+   ],
+   "--assignee": [
+    "-a",
+    "string"
+   ],
+   "--author": [
+    "-A",
+    "string"
+   ],
+   "--base": [
+    "-B",
+    "string"
+   ],
+   "--head": [
+    "-H",
+    "string"
+   ],
+   "--jq": [
+    "-q",
+    "expression"
+   ],
+   "--json": [
+    "",
+    "fields"
+   ],
+   "--label": [
+    "-l",
+    "strings"
+   ],
+   "--limit": [
+    "-L",
+    "int"
+   ],
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ],
+   "--search": [
+    "-S",
+    "query"
+   ],
+   "--state": [
+    "-s",
+    "string"
+   ],
+   "--template": [
+    "-t",
+    "string"
+   ]
+  },
+  "pr lock": {
+   "--reason": [
+    "-r",
+    "string"
+   ],
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ]
+  },
+  "pr merge": {
+   "--author-email": [
+    "-A",
+    "text"
+   ],
+   "--body": [
+    "-b",
+    "text"
+   ],
+   "--body-file": [
+    "-F",
+    "file"
+   ],
+   "--match-head-commit": [
+    "",
+    "SHA"
+   ],
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ],
+   "--subject": [
+    "-t",
+    "text"
+   ]
+  },
+  "pr ready": {
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ]
+  },
+  "pr reopen": {
+   "--comment": [
+    "-c",
+    "string"
+   ],
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ]
+  },
+  "pr revert": {
+   "--body": [
+    "-b",
+    "string"
+   ],
+   "--body-file": [
+    "-F",
+    "file"
+   ],
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ],
+   "--title": [
+    "-t",
+    "string"
+   ]
+  },
+  "pr review": {
+   "--body": [
+    "-b",
+    "string"
+   ],
+   "--body-file": [
+    "-F",
+    "file"
+   ],
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ]
+  },
+  "pr status": {
+   "--jq": [
+    "-q",
+    "expression"
+   ],
+   "--json": [
+    "",
+    "fields"
+   ],
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ],
+   "--template": [
+    "-t",
+    "string"
+   ]
+  },
+  "pr unlock": {
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ]
+  },
+  "pr update-branch": {
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ]
+  },
+  "pr view": {
+   "--jq": [
+    "-q",
+    "expression"
+   ],
+   "--json": [
+    "",
+    "fields"
+   ],
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ],
+   "--template": [
+    "-t",
+    "string"
+   ]
+  },
+  "preview prompter": {},
+  "project close": {
+   "--format": [
+    "",
+    "string"
+   ],
+   "--jq": [
+    "-q",
+    "expression"
+   ],
+   "--owner": [
+    "",
+    "string"
+   ],
+   "--template": [
+    "-t",
+    "string"
+   ]
+  },
+  "project copy": {
+   "--format": [
+    "",
+    "string"
+   ],
+   "--jq": [
+    "-q",
+    "expression"
+   ],
+   "--source-owner": [
+    "",
+    "string"
+   ],
+   "--target-owner": [
+    "",
+    "string"
+   ],
+   "--template": [
+    "-t",
+    "string"
+   ],
+   "--title": [
+    "",
+    "string"
+   ]
+  },
+  "project create": {
+   "--format": [
+    "",
+    "string"
+   ],
+   "--jq": [
+    "-q",
+    "expression"
+   ],
+   "--owner": [
+    "",
+    "string"
+   ],
+   "--template": [
+    "-t",
+    "string"
+   ],
+   "--title": [
+    "",
+    "string"
+   ]
+  },
+  "project delete": {
+   "--format": [
+    "",
+    "string"
+   ],
+   "--jq": [
+    "-q",
+    "expression"
+   ],
+   "--owner": [
+    "",
+    "string"
+   ],
+   "--template": [
+    "-t",
+    "string"
+   ]
+  },
+  "project edit": {
+   "--description": [
+    "-d",
+    "string"
+   ],
+   "--format": [
+    "",
+    "string"
+   ],
+   "--jq": [
+    "-q",
+    "expression"
+   ],
+   "--owner": [
+    "",
+    "string"
+   ],
+   "--readme": [
+    "",
+    "string"
+   ],
+   "--template": [
+    "-t",
+    "string"
+   ],
+   "--title": [
+    "",
+    "string"
+   ],
+   "--visibility": [
+    "",
+    "string"
+   ]
+  },
+  "project field-create": {
+   "--data-type": [
+    "",
+    "string"
+   ],
+   "--format": [
+    "",
+    "string"
+   ],
+   "--jq": [
+    "-q",
+    "expression"
+   ],
+   "--name": [
+    "",
+    "string"
+   ],
+   "--owner": [
+    "",
+    "string"
+   ],
+   "--single-select-options": [
+    "",
+    "strings"
+   ],
+   "--template": [
+    "-t",
+    "string"
+   ]
+  },
+  "project field-delete": {
+   "--format": [
+    "",
+    "string"
+   ],
+   "--id": [
+    "",
+    "string"
+   ],
+   "--jq": [
+    "-q",
+    "expression"
+   ],
+   "--template": [
+    "-t",
+    "string"
+   ]
+  },
+  "project field-list": {
+   "--format": [
+    "",
+    "string"
+   ],
+   "--jq": [
+    "-q",
+    "expression"
+   ],
+   "--limit": [
+    "-L",
+    "int"
+   ],
+   "--owner": [
+    "",
+    "string"
+   ],
+   "--template": [
+    "-t",
+    "string"
+   ]
+  },
+  "project item-add": {
+   "--format": [
+    "",
+    "string"
+   ],
+   "--jq": [
+    "-q",
+    "expression"
+   ],
+   "--owner": [
+    "",
+    "string"
+   ],
+   "--template": [
+    "-t",
+    "string"
+   ],
+   "--url": [
+    "",
+    "string"
+   ]
+  },
+  "project item-archive": {
+   "--format": [
+    "",
+    "string"
+   ],
+   "--id": [
+    "",
+    "string"
+   ],
+   "--jq": [
+    "-q",
+    "expression"
+   ],
+   "--owner": [
+    "",
+    "string"
+   ],
+   "--template": [
+    "-t",
+    "string"
+   ]
+  },
+  "project item-create": {
+   "--body": [
+    "",
+    "string"
+   ],
+   "--format": [
+    "",
+    "string"
+   ],
+   "--jq": [
+    "-q",
+    "expression"
+   ],
+   "--owner": [
+    "",
+    "string"
+   ],
+   "--template": [
+    "-t",
+    "string"
+   ],
+   "--title": [
+    "",
+    "string"
+   ]
+  },
+  "project item-delete": {
+   "--format": [
+    "",
+    "string"
+   ],
+   "--id": [
+    "",
+    "string"
+   ],
+   "--jq": [
+    "-q",
+    "expression"
+   ],
+   "--owner": [
+    "",
+    "string"
+   ],
+   "--template": [
+    "-t",
+    "string"
+   ]
+  },
+  "project item-edit": {
+   "--body": [
+    "",
+    "string"
+   ],
+   "--date": [
+    "",
+    "string"
+   ],
+   "--field": [
+    "",
+    "string"
+   ],
+   "--field-id": [
+    "",
+    "string"
+   ],
+   "--format": [
+    "",
+    "string"
+   ],
+   "--id": [
+    "",
+    "string"
+   ],
+   "--iteration-id": [
+    "",
+    "string"
+   ],
+   "--jq": [
+    "-q",
+    "expression"
+   ],
+   "--number": [
+    "",
+    "float"
+   ],
+   "--owner": [
+    "",
+    "string"
+   ],
+   "--project-id": [
+    "",
+    "string"
+   ],
+   "--single-select-option-id": [
+    "",
+    "string"
+   ],
+   "--template": [
+    "-t",
+    "string"
+   ],
+   "--text": [
+    "",
+    "string"
+   ],
+   "--title": [
+    "",
+    "string"
+   ],
+   "--url": [
+    "",
+    "string"
+   ]
+  },
+  "project item-list": {
+   "--field": [
+    "",
+    "stringArray"
+   ],
+   "--field-id": [
+    "",
+    "stringArray"
+   ],
+   "--format": [
+    "",
+    "string"
+   ],
+   "--jq": [
+    "-q",
+    "expression"
+   ],
+   "--limit": [
+    "-L",
+    "int"
+   ],
+   "--owner": [
+    "",
+    "string"
+   ],
+   "--query": [
+    "",
+    "string"
+   ],
+   "--template": [
+    "-t",
+    "string"
+   ]
+  },
+  "project link": {
+   "--owner": [
+    "",
+    "string"
+   ],
+   "--repo": [
+    "-R",
+    "string"
+   ],
+   "--team": [
+    "-T",
+    "string"
+   ]
+  },
+  "project list": {
+   "--format": [
+    "",
+    "string"
+   ],
+   "--jq": [
+    "-q",
+    "expression"
+   ],
+   "--limit": [
+    "-L",
+    "int"
+   ],
+   "--owner": [
+    "",
+    "string"
+   ],
+   "--template": [
+    "-t",
+    "string"
+   ]
+  },
+  "project mark-template": {
+   "--format": [
+    "",
+    "string"
+   ],
+   "--jq": [
+    "-q",
+    "expression"
+   ],
+   "--owner": [
+    "",
+    "string"
+   ],
+   "--template": [
+    "-t",
+    "string"
+   ]
+  },
+  "project unlink": {
+   "--owner": [
+    "",
+    "string"
+   ],
+   "--repo": [
+    "-R",
+    "string"
+   ],
+   "--team": [
+    "-T",
+    "string"
+   ]
+  },
+  "project view": {
+   "--format": [
+    "",
+    "string"
+   ],
+   "--jq": [
+    "-q",
+    "expression"
+   ],
+   "--owner": [
+    "",
+    "string"
+   ],
+   "--template": [
+    "-t",
+    "string"
+   ]
+  },
+  "release create": {
+   "--discussion-category": [
+    "",
+    "string"
+   ],
+   "--notes": [
+    "-n",
+    "string"
+   ],
+   "--notes-file": [
+    "-F",
+    "file"
+   ],
+   "--notes-start-tag": [
+    "",
+    "string"
+   ],
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ],
+   "--target": [
+    "",
+    "branch"
+   ],
+   "--title": [
+    "-t",
+    "string"
+   ]
+  },
+  "release delete": {
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ]
+  },
+  "release delete-asset": {
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ]
+  },
+  "release download": {
+   "--archive": [
+    "-A",
+    "format"
+   ],
+   "--dir": [
+    "-D",
+    "directory"
+   ],
+   "--output": [
+    "-O",
+    "file"
+   ],
+   "--pattern": [
+    "-p",
+    "stringArray"
+   ],
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ]
+  },
+  "release edit": {
+   "--discussion-category": [
+    "",
+    "string"
+   ],
+   "--notes": [
+    "-n",
+    "string"
+   ],
+   "--notes-file": [
+    "-F",
+    "file"
+   ],
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ],
+   "--tag": [
+    "",
+    "string"
+   ],
+   "--target": [
+    "",
+    "branch"
+   ],
+   "--title": [
+    "-t",
+    "string"
+   ]
+  },
+  "release list": {
+   "--jq": [
+    "-q",
+    "expression"
+   ],
+   "--json": [
+    "",
+    "fields"
+   ],
+   "--limit": [
+    "-L",
+    "int"
+   ],
+   "--order": [
+    "-O",
+    "string"
+   ],
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ],
+   "--template": [
+    "-t",
+    "string"
+   ]
+  },
+  "release upload": {
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ]
+  },
+  "release verify": {
+   "--format": [
+    "",
+    "string"
+   ],
+   "--jq": [
+    "-q",
+    "expression"
+   ],
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ],
+   "--template": [
+    "-t",
+    "string"
+   ]
+  },
+  "release verify-asset": {
+   "--format": [
+    "",
+    "string"
+   ],
+   "--jq": [
+    "-q",
+    "expression"
+   ],
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ],
+   "--template": [
+    "-t",
+    "string"
+   ]
+  },
+  "release view": {
+   "--jq": [
+    "-q",
+    "expression"
+   ],
+   "--json": [
+    "",
+    "fields"
+   ],
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ],
+   "--template": [
+    "-t",
+    "string"
+   ]
+  },
+  "repo archive": {},
+  "repo autolink": {
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ]
+  },
+  "repo clone": {
+   "--upstream-remote-name": [
+    "-u",
+    "string"
+   ]
+  },
+  "repo create": {
+   "--description": [
+    "-d",
+    "string"
+   ],
+   "--gitignore": [
+    "-g",
+    "string"
+   ],
+   "--homepage": [
+    "-h",
+    "URL"
+   ],
+   "--license": [
+    "-l",
+    "string"
+   ],
+   "--remote": [
+    "-r",
+    "string"
+   ],
+   "--source": [
+    "-s",
+    "string"
+   ],
+   "--team": [
+    "-t",
+    "name"
+   ],
+   "--template": [
+    "-p",
+    "repository"
+   ]
+  },
+  "repo delete": {},
+  "repo deploy-key": {
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ]
+  },
+  "repo edit": {
+   "--add-topic": [
+    "",
+    "strings"
+   ],
+   "--default-branch": [
+    "",
+    "name"
+   ],
+   "--description": [
+    "-d",
+    "string"
+   ],
+   "--homepage": [
+    "-h",
+    "URL"
+   ],
+   "--remove-topic": [
+    "",
+    "strings"
+   ],
+   "--squash-merge-commit-message": [
+    "",
+    "string"
+   ],
+   "--visibility": [
+    "",
+    "string"
+   ]
+  },
+  "repo fork": {
+   "--fork-name": [
+    "",
+    "string"
+   ],
+   "--org": [
+    "",
+    "string"
+   ],
+   "--remote-name": [
+    "",
+    "string"
+   ]
+  },
+  "repo gitignore": {},
+  "repo license": {},
+  "repo list": {
+   "--jq": [
+    "-q",
+    "expression"
+   ],
+   "--json": [
+    "",
+    "fields"
+   ],
+   "--language": [
+    "-l",
+    "string"
+   ],
+   "--limit": [
+    "-L",
+    "int"
+   ],
+   "--template": [
+    "-t",
+    "string"
+   ],
+   "--topic": [
+    "",
+    "strings"
+   ],
+   "--visibility": [
+    "",
+    "string"
+   ]
+  },
+  "repo read-dir": {
+   "--jq": [
+    "-q",
+    "expression"
+   ],
+   "--json": [
+    "",
+    "fields"
+   ],
+   "--ref": [
+    "",
+    "string"
+   ],
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ],
+   "--template": [
+    "-t",
+    "string"
+   ]
+  },
+  "repo read-file": {
+   "--jq": [
+    "-q",
+    "expression"
+   ],
+   "--json": [
+    "",
+    "fields"
+   ],
+   "--output": [
+    "-o",
+    "path"
+   ],
+   "--ref": [
+    "",
+    "string"
+   ],
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ],
+   "--template": [
+    "-t",
+    "string"
+   ]
+  },
+  "repo rename": {
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ]
+  },
+  "repo set-default": {},
+  "repo sync": {
+   "--branch": [
+    "-b",
+    "string"
+   ],
+   "--source": [
+    "-s",
+    "string"
+   ]
+  },
+  "repo unarchive": {},
+  "repo view": {
+   "--branch": [
+    "-b",
+    "string"
+   ],
+   "--jq": [
+    "-q",
+    "expression"
+   ],
+   "--json": [
+    "",
+    "fields"
+   ],
+   "--template": [
+    "-t",
+    "string"
+   ]
+  },
+  "ruleset check": {
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ]
+  },
+  "ruleset list": {
+   "--limit": [
+    "-L",
+    "int"
+   ],
+   "--org": [
+    "-o",
+    "string"
+   ],
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ]
+  },
+  "ruleset view": {
+   "--org": [
+    "-o",
+    "string"
+   ],
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ]
+  },
+  "run cancel": {
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ]
+  },
+  "run delete": {
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ]
+  },
+  "run download": {
+   "--dir": [
+    "-D",
+    "string"
+   ],
+   "--name": [
+    "-n",
+    "stringArray"
+   ],
+   "--pattern": [
+    "-p",
+    "stringArray"
+   ],
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ]
+  },
+  "run list": {
+   "--branch": [
+    "-b",
+    "string"
+   ],
+   "--commit": [
+    "-c",
+    "SHA"
+   ],
+   "--created": [
+    "",
+    "date"
+   ],
+   "--event": [
+    "-e",
+    "event"
+   ],
+   "--jq": [
+    "-q",
+    "expression"
+   ],
+   "--json": [
+    "",
+    "fields"
+   ],
+   "--limit": [
+    "-L",
+    "int"
+   ],
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ],
+   "--status": [
+    "-s",
+    "string"
+   ],
+   "--template": [
+    "-t",
+    "string"
+   ],
+   "--user": [
+    "-u",
+    "string"
+   ],
+   "--workflow": [
+    "-w",
+    "string"
+   ]
+  },
+  "run rerun": {
+   "--job": [
+    "-j",
+    "string"
+   ],
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ]
+  },
+  "run view": {
+   "--attempt": [
+    "-a",
+    "uint"
+   ],
+   "--job": [
+    "-j",
+    "string"
+   ],
+   "--jq": [
+    "-q",
+    "expression"
+   ],
+   "--json": [
+    "",
+    "fields"
+   ],
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ],
+   "--template": [
+    "-t",
+    "string"
+   ]
+  },
+  "run watch": {
+   "--interval": [
+    "-i",
+    "int"
+   ],
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ]
+  },
+  "search code": {
+   "--extension": [
+    "",
+    "string"
+   ],
+   "--filename": [
+    "",
+    "string"
+   ],
+   "--jq": [
+    "-q",
+    "expression"
+   ],
+   "--json": [
+    "",
+    "fields"
+   ],
+   "--language": [
+    "",
+    "string"
+   ],
+   "--limit": [
+    "-L",
+    "int"
+   ],
+   "--match": [
+    "",
+    "strings"
+   ],
+   "--owner": [
+    "",
+    "strings"
+   ],
+   "--repo": [
+    "-R",
+    "OWNER/REPO"
+   ],
+   "--size": [
+    "",
+    "string"
+   ],
+   "--template": [
+    "-t",
+    "string"
+   ]
+  },
+  "search commits": {
+   "--author": [
+    "",
+    "string"
+   ],
+   "--author-date": [
+    "",
+    "date"
+   ],
+   "--author-email": [
+    "",
+    "string"
+   ],
+   "--author-name": [
+    "",
+    "string"
+   ],
+   "--committer": [
+    "",
+    "string"
+   ],
+   "--committer-date": [
+    "",
+    "date"
+   ],
+   "--committer-email": [
+    "",
+    "string"
+   ],
+   "--committer-name": [
+    "",
+    "string"
+   ],
+   "--hash": [
+    "",
+    "string"
+   ],
+   "--jq": [
+    "-q",
+    "expression"
+   ],
+   "--json": [
+    "",
+    "fields"
+   ],
+   "--limit": [
+    "-L",
+    "int"
+   ],
+   "--order": [
+    "",
+    "string"
+   ],
+   "--owner": [
+    "",
+    "strings"
+   ],
+   "--parent": [
+    "",
+    "string"
+   ],
+   "--repo": [
+    "-R",
+    "OWNER/REPO"
+   ],
+   "--sort": [
+    "",
+    "string"
+   ],
+   "--template": [
+    "-t",
+    "string"
+   ],
+   "--tree": [
+    "",
+    "string"
+   ],
+   "--visibility": [
+    "",
+    "strings"
+   ]
+  },
+  "search issues": {
+   "--app": [
+    "",
+    "string"
+   ],
+   "--assignee": [
+    "",
+    "string"
+   ],
+   "--author": [
+    "",
+    "string"
+   ],
+   "--closed": [
+    "",
+    "date"
+   ],
+   "--commenter": [
+    "",
+    "user"
+   ],
+   "--comments": [
+    "",
+    "number"
+   ],
+   "--created": [
+    "",
+    "date"
+   ],
+   "--interactions": [
+    "",
+    "number"
+   ],
+   "--involves": [
+    "",
+    "user"
+   ],
+   "--jq": [
+    "-q",
+    "expression"
+   ],
+   "--json": [
+    "",
+    "fields"
+   ],
+   "--label": [
+    "",
+    "strings"
+   ],
+   "--language": [
+    "",
+    "string"
+   ],
+   "--limit": [
+    "-L",
+    "int"
+   ],
+   "--match": [
+    "",
+    "strings"
+   ],
+   "--mentions": [
+    "",
+    "user"
+   ],
+   "--milestone": [
+    "",
+    "title"
+   ],
+   "--order": [
+    "",
+    "string"
+   ],
+   "--owner": [
+    "",
+    "strings"
+   ],
+   "--project": [
+    "",
+    "owner/number"
+   ],
+   "--reactions": [
+    "",
+    "number"
+   ],
+   "--repo": [
+    "-R",
+    "OWNER/REPO"
+   ],
+   "--search-type": [
+    "",
+    "string"
+   ],
+   "--sort": [
+    "",
+    "string"
+   ],
+   "--state": [
+    "",
+    "string"
+   ],
+   "--team-mentions": [
+    "",
+    "string"
+   ],
+   "--template": [
+    "-t",
+    "string"
+   ],
+   "--updated": [
+    "",
+    "date"
+   ],
+   "--visibility": [
+    "",
+    "strings"
+   ]
+  },
+  "search prs": {
+   "--app": [
+    "",
+    "string"
+   ],
+   "--assignee": [
+    "",
+    "string"
+   ],
+   "--author": [
+    "",
+    "string"
+   ],
+   "--base": [
+    "-B",
+    "string"
+   ],
+   "--checks": [
+    "",
+    "string"
+   ],
+   "--closed": [
+    "",
+    "date"
+   ],
+   "--commenter": [
+    "",
+    "user"
+   ],
+   "--comments": [
+    "",
+    "number"
+   ],
+   "--created": [
+    "",
+    "date"
+   ],
+   "--head": [
+    "-H",
+    "string"
+   ],
+   "--interactions": [
+    "",
+    "number"
+   ],
+   "--involves": [
+    "",
+    "user"
+   ],
+   "--jq": [
+    "-q",
+    "expression"
+   ],
+   "--json": [
+    "",
+    "fields"
+   ],
+   "--label": [
+    "",
+    "strings"
+   ],
+   "--language": [
+    "",
+    "string"
+   ],
+   "--limit": [
+    "-L",
+    "int"
+   ],
+   "--match": [
+    "",
+    "strings"
+   ],
+   "--mentions": [
+    "",
+    "user"
+   ],
+   "--merged-at": [
+    "",
+    "date"
+   ],
+   "--milestone": [
+    "",
+    "title"
+   ],
+   "--order": [
+    "",
+    "string"
+   ],
+   "--owner": [
+    "",
+    "strings"
+   ],
+   "--project": [
+    "",
+    "owner/number"
+   ],
+   "--reactions": [
+    "",
+    "number"
+   ],
+   "--repo": [
+    "-R",
+    "OWNER/REPO"
+   ],
+   "--review": [
+    "",
+    "string"
+   ],
+   "--review-requested": [
+    "",
+    "user"
+   ],
+   "--reviewed-by": [
+    "",
+    "user"
+   ],
+   "--sort": [
+    "",
+    "string"
+   ],
+   "--state": [
+    "",
+    "string"
+   ],
+   "--team-mentions": [
+    "",
+    "string"
+   ],
+   "--template": [
+    "-t",
+    "string"
+   ],
+   "--updated": [
+    "",
+    "date"
+   ],
+   "--visibility": [
+    "",
+    "strings"
+   ]
+  },
+  "search repos": {
+   "--created": [
+    "",
+    "date"
+   ],
+   "--followers": [
+    "",
+    "number"
+   ],
+   "--forks": [
+    "",
+    "number"
+   ],
+   "--good-first-issues": [
+    "",
+    "number"
+   ],
+   "--help-wanted-issues": [
+    "",
+    "number"
+   ],
+   "--include-forks": [
+    "",
+    "string"
+   ],
+   "--jq": [
+    "-q",
+    "expression"
+   ],
+   "--json": [
+    "",
+    "fields"
+   ],
+   "--language": [
+    "",
+    "string"
+   ],
+   "--license": [
+    "",
+    "strings"
+   ],
+   "--limit": [
+    "-L",
+    "int"
+   ],
+   "--match": [
+    "",
+    "strings"
+   ],
+   "--number-topics": [
+    "",
+    "number"
+   ],
+   "--order": [
+    "",
+    "string"
+   ],
+   "--owner": [
+    "",
+    "strings"
+   ],
+   "--size": [
+    "",
+    "string"
+   ],
+   "--sort": [
+    "",
+    "string"
+   ],
+   "--stars": [
+    "",
+    "number"
+   ],
+   "--template": [
+    "-t",
+    "string"
+   ],
+   "--topic": [
+    "",
+    "strings"
+   ],
+   "--updated": [
+    "",
+    "date"
+   ],
+   "--visibility": [
+    "",
+    "strings"
+   ]
+  },
+  "secret delete": {
+   "--app": [
+    "-a",
+    "string"
+   ],
+   "--env": [
+    "-e",
+    "string"
+   ],
+   "--org": [
+    "-o",
+    "string"
+   ],
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ]
+  },
+  "secret list": {
+   "--app": [
+    "-a",
+    "string"
+   ],
+   "--env": [
+    "-e",
+    "string"
+   ],
+   "--jq": [
+    "-q",
+    "expression"
+   ],
+   "--json": [
+    "",
+    "fields"
+   ],
+   "--org": [
+    "-o",
+    "string"
+   ],
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ],
+   "--template": [
+    "-t",
+    "string"
+   ]
+  },
+  "secret set": {
+   "--app": [
+    "-a",
+    "string"
+   ],
+   "--body": [
+    "-b",
+    "string"
+   ],
+   "--env": [
+    "-e",
+    "environment"
+   ],
+   "--env-file": [
+    "-f",
+    "file"
+   ],
+   "--org": [
+    "-o",
+    "organization"
+   ],
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ],
+   "--repos": [
+    "-r",
+    "repositories"
+   ],
+   "--visibility": [
+    "-v",
+    "string"
+   ]
+  },
+  "skill install": {
+   "--agent": [
+    "",
+    "string"
+   ],
+   "--dir": [
+    "",
+    "string"
+   ],
+   "--pin": [
+    "",
+    "string"
+   ],
+   "--scope": [
+    "",
+    "string"
+   ]
+  },
+  "skill list": {
+   "--agent": [
+    "",
+    "string"
+   ],
+   "--dir": [
+    "",
+    "string"
+   ],
+   "--jq": [
+    "-q",
+    "expression"
+   ],
+   "--json": [
+    "",
+    "fields"
+   ],
+   "--scope": [
+    "",
+    "string"
+   ],
+   "--template": [
+    "-t",
+    "string"
+   ]
+  },
+  "skill preview": {},
+  "skill publish": {
+   "--tag": [
+    "",
+    "string"
+   ]
+  },
+  "skill search": {
+   "--jq": [
+    "-q",
+    "expression"
+   ],
+   "--json": [
+    "",
+    "fields"
+   ],
+   "--limit": [
+    "-L",
+    "int"
+   ],
+   "--owner": [
+    "",
+    "string"
+   ],
+   "--page": [
+    "",
+    "int"
+   ],
+   "--template": [
+    "-t",
+    "string"
+   ]
+  },
+  "skill update": {
+   "--dir": [
+    "",
+    "string"
+   ]
+  },
+  "ssh-key add": {
+   "--title": [
+    "-t",
+    "string"
+   ],
+   "--type": [
+    "",
+    "string"
+   ]
+  },
+  "ssh-key delete": {},
+  "ssh-key list": {},
+  "status": {
+   "--exclude": [
+    "-e",
+    "strings"
+   ],
+   "--org": [
+    "-o",
+    "string"
+   ]
+  },
+  "variable delete": {
+   "--env": [
+    "-e",
+    "string"
+   ],
+   "--org": [
+    "-o",
+    "string"
+   ],
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ]
+  },
+  "variable get": {
+   "--env": [
+    "-e",
+    "string"
+   ],
+   "--jq": [
+    "-q",
+    "expression"
+   ],
+   "--json": [
+    "",
+    "fields"
+   ],
+   "--org": [
+    "-o",
+    "string"
+   ],
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ],
+   "--template": [
+    "-t",
+    "string"
+   ]
+  },
+  "variable list": {
+   "--env": [
+    "-e",
+    "string"
+   ],
+   "--jq": [
+    "-q",
+    "expression"
+   ],
+   "--json": [
+    "",
+    "fields"
+   ],
+   "--org": [
+    "-o",
+    "string"
+   ],
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ],
+   "--template": [
+    "-t",
+    "string"
+   ]
+  },
+  "variable set": {
+   "--body": [
+    "-b",
+    "string"
+   ],
+   "--env": [
+    "-e",
+    "environment"
+   ],
+   "--env-file": [
+    "-f",
+    "file"
+   ],
+   "--org": [
+    "-o",
+    "organization"
+   ],
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ],
+   "--repos": [
+    "-r",
+    "repositories"
+   ],
+   "--visibility": [
+    "-v",
+    "string"
+   ]
+  },
+  "workflow disable": {
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ]
+  },
+  "workflow enable": {
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ]
+  },
+  "workflow list": {
+   "--jq": [
+    "-q",
+    "expression"
+   ],
+   "--json": [
+    "",
+    "fields"
+   ],
+   "--limit": [
+    "-L",
+    "int"
+   ],
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ],
+   "--template": [
+    "-t",
+    "string"
+   ]
+  },
+  "workflow run": {
+   "--field": [
+    "-F",
+    "key=value"
+   ],
+   "--raw-field": [
+    "-f",
+    "key=value"
+   ],
+   "--ref": [
+    "-r",
+    "string"
+   ],
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ]
+  },
+  "workflow view": {
+   "--ref": [
+    "-r",
+    "string"
+   ],
+   "--repo": [
+    "-R",
+    "[HOST/]OWNER/REPO"
+   ]
+  }
+ },
+ "gh": "gh version 2.102.0 (2026-09-30)",
+ "groups": [
+  "auth",
+  "browse",
+  "codespace",
+  "discussion",
+  "gist",
+  "issue",
+  "org",
+  "pr",
+  "project",
+  "release",
+  "repo",
+  "skill",
+  "cache",
+  "run",
+  "workflow",
+  "co",
+  "agent-task",
+  "alias",
+  "api",
+  "attestation",
+  "completion",
+  "config",
+  "copilot",
+  "extension",
+  "gpg-key",
+  "label",
+  "licenses",
+  "preview",
+  "ruleset",
+  "search",
+  "secret",
+  "ssh-key",
+  "status",
+  "variable"
+ ]
+}

@@ -47,7 +47,7 @@ All TC-facing endpoints require `Authorization: Bearer <tc2_shared_key>`.
 
 The `/bobbin/*` routes mirror these for the Bobbin product (Bearer `bobbin_shared_key`): `POST /bobbin/create-update-endpoint`, `POST /bobbin/delete-endpoint`, `POST /bobbin/send-webhook`, `GET /bobbin/{organization_id}/{bobbin_endpoint_id}/logs/{page}`. See "Bobbin webhooks" below.
 
-Request/response shapes are defined in `chronos/pydantic_schema.py` (e.g. `TCWebhook`, `TCPublicProfileWebhook`, `TCIntegrations`, `TCDeleteIntegration`, `BobbinIntegrations`, `BobbinDeleteIntegration`, `BobbinWebhookSend`).
+Request/response shapes are defined in the `chronos/pydantic_schema/` package (`tutorcruncher.py`, `bobbin.py`, `shared.py`, re-exported from `__init__.py`; e.g. `TCWebhook`, `TCPublicProfileWebhook`, `TCIntegrations`, `TCDeleteIntegration`, `BobbinIntegration`, `BobbinDeleteIntegration`, `BobbinWebhookSend`).
 
 ## Data Models (SQLModel / PostgreSQL)
 
@@ -65,7 +65,7 @@ Schema is managed with **Alembic**. There is no `alembic.ini` — config lives i
    - If **round-robin**: `dispatch_branch_task(task_send_webhooks, branch_id, payload, url_extension)` is called. For event-style payloads, one job per event is enqueued to the branch's Redis list; otherwise one job. The **dispatcher** later pops from these lists and calls `task_send_webhooks.apply_async(...)` into the Celery queue.
    - If **no round-robin**: `task_send_webhooks.delay(payload_json, url_extension)` is called directly.
 3. **Worker** runs `task_send_webhooks`: loads payload, resolves `branch_id`, loads all active `WebhookEndpoint` rows for that branch, then runs `_async_post_webhooks` (async HTTP with httpx). For each endpoint it signs the payload (HMAC-SHA256 with endpoint's api_key), POSTs to endpoint's URL (with optional `url_extension` path), and builds `WebhookLog` rows. Batch events are split into one request per event for compatibility. Logs are written to the DB in the same worker run.
-4. **Cleanup**: An APScheduler job runs every hour and, with a Redis lock (`DELETE_JOBS_KEY`), enqueues a Celery task `_delete_old_logs_job` that deletes `WebhookLog` rows older than 15 days (in batches of 4999).
+4. **Cleanup**: An APScheduler job runs every hour and, with a Redis lock (`DELETE_JOBS_KEY`), enqueues a Celery task `_delete_old_logs_job` that deletes `WebhookLog` rows older than 15 days (in batches of `WEBHOOK_LOG_DELETE_BATCH_SIZE`, 50,000).
 
 ## Round-Robin Dispatcher and Job Queue
 
@@ -99,8 +99,8 @@ CORS: in production, origins are beta or secure TutorCruncher; in `dev_mode`, `*
 
 ## Running the Project
 
-- **Local**: `make install-dev`, set `.env` (e.g. `pg_dsn`, `test_pg_dsn`, `dev_mode=True`), `make reset-db`, `make run-server-dev`, `make run-worker`, and optionally `make run-dispatcher` if using round-robin.
-- **Production (e.g. Render)**: Web and worker (and dispatcher) as separate services; build `make install`, start with `make run-server` / `make run-worker` / dispatcher command from Procfile. Environment: `HOST`, `PORT`, `pg_dsn`, `redis_url`, `tc2_shared_key`, `logfire_token`, etc.
+- **Local**: `make install-dev`, set `.env` (e.g. `pg_dsn`, `test_pg_dsn`, `dev_mode=True`), `make reset-db`, `make run-server-dev`, `make run-worker`, and `make run-dispatcher` (round-robin is on by default; without the dispatcher, queued TC2 webhooks are never sent).
+- **Production (e.g. Render)**: Web and worker (and dispatcher) as separate services; build `make install`, start with the `Procfile` commands or the `make run-server` / `make run-worker` / `make run-dispatcher` targets (they differ in log level and worker concurrency: compare the `Procfile` and `Makefile` lines). Environment: `HOST`, `PORT`, `pg_dsn`, `redis_url`, `tc2_shared_key`, `logfire_token`, etc.
 
 ## Testing
 
@@ -110,8 +110,8 @@ CORS: in production, origins are beta or secure TutorCruncher; in `dev_mode`, `*
 
 ## Observability
 
-- **Logfire**: If `logfire_token` is set, `chronos/observability.py` configures Logfire and instruments FastAPI, Celery, psycopg, requests, pydantic. Used in both web and worker.
-- **Sentry**: If `sentry_dsn` is set, Sentry is initialized in `chronos/main.py` for the web process.
+- **Logfire**: If `logfire_token` is set, `chronos/observability.py` configures Logfire and instruments FastAPI (web only), Celery, httpx and psycopg. Used in both web and worker.
+- **Sentry**: If `sentry_dsn` is set, Sentry is initialized in `chronos/main.py` for the web process and in `worker_process_init` (`chronos/worker.py`) for each worker process.
 - Worker processes dispose the DB engine on fork (`worker_process_init`) and optionally instrument the worker (Logfire).
 
 ## Webhook Retries and Disable-on-Failure
@@ -152,9 +152,9 @@ Chronos also delivers outbound webhooks for the **Bobbin** (bobbin-api) product 
 - A Bobbin endpoint row has `provider='bobbin'`, `bobbin_id` set (the bobbin-api endpoint id), `tc_id` NULL, and stores the Bobbin `organization_id` in `org_id`.
 - **Only the ingest differs per product.** `task_send_webhooks` is shared: `_resolve_send_target(payload)` detects provider + org_id from the payload shape (an `event_type` key ⇒ Bobbin; otherwise TC2, org from `events[0].branch` / `branch_id`), then the query filters `org_id == … AND provider == …` so a TC2 branch and a Bobbin org that share an `org_id` integer never cross-deliver.
 - Delivery, signing, the `User-Agent` (derived from `provider` via `_user_agent_for`), retries, auto-disable, endpoint deletion (`task_delete_endpoint`) and the single `_delete_old_logs_job` sweep are all shared. Auto-disable notifications are per-provider: `_notify_endpoint_disabled` posts to `tc2_endpoint_disabled_url` (TC2) or `bobbin_endpoint_disabled_url` (Bobbin); an unset URL disables the endpoint silently.
-- `chronos/pydantic_schema.py:{TCIntegration,BobbinIntegration}.to_endpoint_fields()` map each product's wire shape onto the shared columns (setting `provider` and `org_id`).
+- `chronos/pydantic_schema/{tutorcruncher,bobbin}.py:{TCIntegration,BobbinIntegration}.to_endpoint_fields()` map each product's wire shape onto the shared columns (setting `provider` and `org_id`).
 
-There is **no Alembic**; deploying this to a live system requires manually `ALTER`ing the existing `webhookendpoint` table (add `provider`, rename `branch_id`→`org_id`, add `bobbin_id`, drop `NOT NULL` on `tc_id`, add the `uq_org_bobbin` constraint). See `README.md` for the exact statements.
+The Bobbin columns (`provider`, `branch_id`→`org_id`, `bobbin_id`, nullable `tc_id`, the `uq_org_bobbin` constraint) come from Alembic revision `d86426f71dca` in `migrations/versions/`, applied by `make migrate`.
 
 ## File Map (Summary)
 
@@ -167,16 +167,96 @@ There is **no Alembic**; deploying this to a live system requires manually `ALTE
 | `chronos/tasks/queue.py` | `JobQueue` – Redis per-branch lists and Celery queue length. |
 | `chronos/tasks/worker_startup.py` | Start dispatcher task when dispatcher worker is ready. |
 | `chronos/sql_models.py` | `WebhookEndpoint`, `WebhookLog`. |
-| `chronos/pydantic_schema.py` | Request/response models for API and job payloads. |
+| `chronos/pydantic_schema/` | Request/response models for API and job payloads (`tutorcruncher.py`, `bobbin.py`, `shared.py`). |
 | `chronos/db.py` | Engine, `get_session`. |
 | `chronos/settings.py` | Pydantic Settings. |
 | `chronos/observability.py` | Logfire configure and instrument. |
 | `migrations/env.py`, `migrations/versions/` | Alembic env (DSN from settings, `SQLModel.metadata` target) and migration scripts. Config is in `pyproject.toml` `[tool.alembic]`. |
-| `chronos/scripts/mock_webhook_receiver.py` | Local FastAPI receiver for manual lab (`/hook`, `/lab-ext/{segment}`, TC2 notify route). |
-| `chronos/scripts/webhook_retry_disable_lab.py` | Manual lab: `python -m chronos.scripts.webhook_retry_disable_lab` runs all retry/disable checks in one go; `--runbook` prints setup only. |
+
+## Claude Code tooling (`.claude/`)
+
+`.claude/agents/`, `.claude/skills/`, `.claude/tools/` and `.claude/settings.json` are committed. Everything else
+under `.claude/` (review reports, investigations, plans, UAT runs, worktrees, `settings.local.json`,
+`pii-denylist.txt`) is gitignored. The agents read this file for how Chronos works and carry their own checks.
+
+- **Agents** (`.claude/agents/`):
+  - `architect`: the five deploy questions below, round-robin fairness and backpressure, scope creep.
+  - `code-reviewer`: `tests/conftest.py` fixtures, `respx`, status-and-body assertions, a test for every new branch
+    and `except`, ruff, real-looking test data.
+  - `security-auditor`: Bearer checks, key separation, HMAC signing, SSRF through `webhook_url` and
+    `url_extension`, customer data in logs, Sentry, Logfire or `WebhookLog`, input size limits.
+  - `performance-reviewer`: `WebhookLog` growth and the batched delete, indexes, httpx limits, sessions held across
+    HTTP calls, dispatcher backpressure, Redis keys without a TTL.
+
+  Each writes a timestamped report under a gitignored directory (`.claude/{architect,reviews,security,performance}/`),
+  anchors findings to changed lines, and returns APPROVED / CHANGES_REQUESTED / DISCUSSION_NEEDED.
+- **Skills** (`.claude/skills/`):
+  - `/start-issue`: plan with the five deploy questions, stop for approval, implement (bugs test-first), review
+    loop, PR description, stop. Pushes only on an explicit go.
+  - `/bug-investigate`: read-only diagnosis that stops before any edit, then a test-first fix.
+  - `/full-review`: deterministic gates (including `full-review/celery_compat.py`), the four agents in parallel,
+    one GitHub review and a PR stamp. Report-only.
+  - `/pr-description`: the PR body, with the deploy sections Chronos needs.
+  - `/pr-uat`: runs a PR's cases, or any test described, on a local stack (web, worker, dispatcher, own database and
+    Redis db, test keys, telemetry off). Every endpoint points at a local fake receiver, so nothing is delivered to a
+    real endpoint. Publishes screenshots to the PR, or stays local with no PR.
+- **Tools** (`.claude/tools/`, standard library only): `post_pr_review.py` (one review with inline comments,
+  `CLAUDE SAYS:` prefix, dry-run first), `pr_review_stamp.py` (reviewed-commit stamp in the PR body), `pii_scan.py`
+  and the hook (below): `pii_guard_hook.py` (entry point), `pii_guard.py` (shell parser and scan) and `gh_flags.json`
+  (gh's options per subcommand, rebuilt by `gh_flags.py` after a gh upgrade). `uv run pytest .claude/tools` tests the
+  scanner, the hook (also under the system `python3` with `HOOK_PYTHON=/usr/bin/python3`), the review poster, the
+  stamp, the gh tables against the installed gh, and `celery_compat.py`. CI does not run it, because `testpaths` is
+  `tests`.
+
+**Deploy questions.** Every plan answers each with yes or no, plus the detail:
+
+1. Schema change? A revision in `migrations/versions/`, safe for the old web and worker code on the new schema, and
+   for the new worker code on the old schema. Only web runs `make migrate`, as its pre-deploy command. The dispatcher
+   uses Redis only.
+2. Celery or queued-job compatibility? Old tasks and `JobPayload` entries reach the new code. The old dispatcher and
+   worker also still run during a deploy. The old dispatcher acks and drops a job that names a task it does not know,
+   and an old worker fails a call with a keyword argument it does not know. So a release may add a task or an optional
+   parameter, but no producer sends it until the next release, unless the PR body shows that no old worker or
+   dispatcher can receive it. Renamed Redis keys in `chronos/tasks/queue.py`, or a changed `task_routes` or queue
+   name, strand queued jobs.
+3. Caller contract change? Routes, models, status codes or auth, and the auto-disable callback that
+   `_notify_endpoint_disabled` posts to TC2 or Bobbin, with an impact statement for TC2 (and Bobbin).
+4. Outbound webhook change? Payload, signature, headers, `User-Agent`, retries or auto-disable.
+5. New setting? Its env var and which of web, worker and dispatcher needs it.
+
+**Tooling facts.** Lint is `make lint` (ruff only; there is no type checker). Tests are `make test`, or
+`TESTING=True uv run pytest tests/<file>` for a scoped run. The base branch is `master`. CI uploads coverage to
+codecov, with no `fail_under`. Test runs that share `test_pg_dsn` and the Redis db break each other, so the tooling
+runs scoped tests and never starts two runs at once. The tooling never deploys, never pushes a tag and never changes
+hosting settings; it writes operator steps into the PR's deploy notes.
+
+### Customer data never reaches the repository
+
+This repository is public. Chronos handles customer data: webhook payloads, customer endpoint URLs
+(`WebhookEndpoint.webhook_url`), signing keys (`WebhookEndpoint.api_key`) and `WebhookLog` request and response
+headers and bodies. The tooling may read these from Logfire, Sentry, Postgres or Redis to diagnose a problem. It never
+writes them into code, tests, fixtures, commit messages, branch names, PR bodies, issue or review comments,
+screenshots or saved reports. Use ids (`<endpoint_id>`, `<branch_id>`, log ids, trace ids) and placeholders
+(`https://example.com/hook`, `foobar@example.org`), and quote the minimum in the terminal too. Every subagent brief
+restates this rule.
+
+`.claude/tools/pii_scan.py` enforces part of it. A PreToolUse hook in `.claude/settings.json` parses each Bash
+command as the shell will, and finds git and gh wherever they run: after a wrapper or reserved word, inside `$(...)`,
+`eval` or `bash -c`. It refuses a git or gh command handed as text to another program (`trap`, a `python3 -c` program
+that starts a process), and a script file the command runs is not read. It scans what `git commit` will commit (the staged diff, plus the working tree for `-a` or a
+pathspec) and its message, every commit and annotated tag a `git push` sends (each pushed ref, not only the current
+branch), and the command text and files before any `gh` command that is not read-only. It reads all of that before
+the command runs, so it refuses an add, commit, push or file-reading gh write that follows a command which may change
+them (a checkout, a merge, a script, a file write whose text is not in the command), and a file it saw written once
+such a command has run: run those as separate Bash calls. It blocks on a hit, when the scan cannot run, when it crashes or times out (`onFailure: block`), and when text,
+a path, a directory or a command name comes from something it cannot see. `post_pr_review.py` scans the exact review
+it sends, and `/full-review` treats a hit as a BLOCKER. The
+scan recognises addresses, phone-number shapes, key shapes, hosting hostnames, URLs whose host is not a placeholder,
+local or allowlisted host, and `api_key`-shaped values, plus literal terms from an optional gitignored
+`.claude/pii-denylist.txt`. It cannot recognise a customer name on its own, so the written rule still applies in full.
 
 ## Updating CLAUDE.md
 
-After adding or materially changing Chronos code (behavior, HTTP API, settings, worker or dispatcher logic, data models, observability, or operational scripts such as under `chronos/scripts/`), **review this file** and update any sections that are now inaccurate or missing. Prefer small, targeted edits to the relevant subsection. Skip updates for trivial changes that do not affect how Chronos works (typos, formatting-only refactors, renames with no semantic change).
+After adding or materially changing Chronos code (behavior, HTTP API, settings, worker or dispatcher logic, data models, or observability), **review this file** and update any sections that are now inaccurate or missing. Prefer small, targeted edits to the relevant subsection. Skip updates for trivial changes that do not affect how Chronos works (typos, formatting-only refactors, renames with no semantic change).
 
 Use this document to reason about where to add or change behavior (e.g. new webhook types, new endpoints, or dispatcher tuning).
