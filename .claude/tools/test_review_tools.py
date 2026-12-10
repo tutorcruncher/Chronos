@@ -293,7 +293,8 @@ def test_celery_compat_passes_compatible_changes():
         (WORKER.replace('countdown=60)', "countdown=60, exchange='x', routing_key='y')"), QUEUE, 'reach no queue'),
         (WORKER + "OPTIONS = {'queue': 'webhooks'}\n", QUEUE, 'a queue= keyword or key'),
         (WORKER + "celery_app.conf.broker_url = 'redis://localhost/1'\n", QUEUE, 'broker_url changed'),
-        (WORKER + "celery_app.conf.broker_write_url = 'redis://localhost/1'\n", QUEUE, 'broker_write_url changed'),
+        (WORKER + "celery_app.conf.broker_write_url = 'redis://localhost/1'\n", QUEUE, 'no worker reads'),
+        (WORKER + "celery_app.conf.broker_read_url = 'redis://localhost/1'\n", QUEUE, 'broker_read_url changed: if'),
         (WORKER, QUEUE + "cache = Redis.from_url('redis://localhost/1')\n", 'the cache client URL changed'),
     ],
 )

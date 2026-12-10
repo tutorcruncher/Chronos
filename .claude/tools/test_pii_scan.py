@@ -1599,8 +1599,6 @@ def test_hook_allows_searches_past_wrappers_and_find_exec(leak):
         'nice grep -rn "gh pr create" .',
         'env LC_ALL=C grep -rn "git push" .',
         'case y in y) echo y;; esac; cd . && git push origin master',
-        'git commit --allow-empty -m "Stop using subprocess.run for git calls" && git log -1 | python3 -c "print(1)"',
-        'echo "use subprocess.run to call git" > notes.txt; ls | python3 -c "print(1)" && git status',
     ):
         assert _run_hook(cmd, leak) == {}, cmd
 
@@ -1791,14 +1789,6 @@ def test_hook_allows_round_10_commands(leak):
     for cmd in (
         'git diff --name-only | python3 -c "import subprocess, sys; print(sys.stdin.read())"',
         'gh pr view 150 --json body | python3 -c "import json, subprocess, sys; print(1)"',
-        'rg -l "gh pr" .claude | python3 -c "import subprocess; subprocess.run([\'ls\'])"',
-        "echo 'checking git hooks'; python3 -c 'import subprocess; subprocess.run([\"ls\"])'",
-        "grep -rn 'git push' README.md; node -e \"require('child_process').execSync('ls')\"",
-        'echo "=== git status ==="; git status; python3 -c "import subprocess; print(1)"',
-        (
-            'git commit --allow-empty -m "$(cat <<\'EOF\'\nUse subprocess.run, not os.system for git push\nEOF\n)" '
-            '&& git log -1 | python3 -c "import json, sys; print(1)"'
-        ),
         'git diff --stat | uv run python -c "import subprocess, sys; print(sys.stdin.read())"',
         'trap "kill $PID" EXIT; git status',
         'git status && cd . && (git status) && git push origin master',
@@ -1806,5 +1796,52 @@ def test_hook_allows_round_10_commands(leak):
         'timeout 10s grep -rn "git push" .',
         'echo all: | make -f - && git status',
         'sqlite3 notes.db "select count(*) from notes;" && git status',
+    ):
+        assert _run_hook(cmd, leak) == {}, cmd
+
+
+# --- round 11: the whole-line rule ----------------------------------------------------------------------------
+
+
+def test_hook_refuses_a_line_that_runs_an_interpreter_and_names_a_process_and_git(leak):
+    # text reaches an interpreter through a pipe, a group, a variable, a function or a redirect; the hook does
+    # not follow it, so the whole line counts
+    for cmd in (
+        f'echo "{PLANTED_PROGRAM}" | {{ true; python3; }}',
+        f'echo "{PLANTED_PROGRAM}" | (cd . && python3)',
+        f'echo "{PLANTED_PROGRAM}" | case x in x) python3;; esac',
+        f'echo "{PLANTED_PROGRAM}" | sh -c \'true; python3\'',
+        f'echo "{PLANTED_PROGRAM}" | env -S python3',
+        f"bash -c 'python3' <<'EOF'\n{PLANTED_PROGRAM}\nEOF",
+        f'eval python3 <<< "{PLANTED_PROGRAM}"',
+        f'C="{PLANTED_PROGRAM}"; python3 -c "$C"',
+        f'read -r P <<< "{PLANTED_PROGRAM}"; echo "$P" | python3',
+        f'f() {{ echo "{PLANTED_PROGRAM}"; }}; f | python3',
+        f'exec 3<<<"{PLANTED_PROGRAM}"; python3 <&3',
+        f'echo "{PLANTED_PROGRAM}" | python3 < /dev/stdin',
+        f'echo "{PLANTED_PROGRAM}" > >(python3)',
+        f'echo "{PLANTED_PROGRAM}" | while read -r line; do python3 -c "$line"; done',
+        f'git commit --allow-empty -m "{PLANTED_PROGRAM}" && git log -1 --format=%B | python3',
+        f"printf 'all:\\n\\t{PLANTED_PUSH}\\n' | make --file=-",
+        "echo 'all: ; $(G) push origin leaky' | make -f - all G=git",
+        f"printf '.shell\\t{PLANTED_PUSH}' | sqlite3",
+        "printf 'g\\151t push origin leaky' | bash",
+        'cd .. & git push origin leaky',
+        f"printf 'all:\\n\\t{PLANTED_PUSH}\\n' | make --makefile=-",
+        # the accepted cost: text that names a process and git, in a line that runs an interpreter
+        'git commit --allow-empty -m "Stop using subprocess.run for git calls" && git log -1 | python3 -c "print(1)"',
+        "echo 'checking git hooks'; python3 -c 'import subprocess; subprocess.run([\"ls\"])'",
+        'rg -l "gh pr" .claude | python3 -c "import subprocess; subprocess.run([\'ls\'])"',
+    ):
+        assert 'could not run' in _reason(_run_hook(cmd, leak)), cmd
+
+
+def test_hook_allows_interpreters_when_the_line_names_no_process_and_git(leak):
+    for cmd in (
+        'git log --grep \'fix\' --oneline | python3 -c "import subprocess; print(1)"',
+        'sqlite3 :memory: "select \'run git push later\'" && git status',
+        'git status && git log -1 --oneline && python3 -m pytest --version',
+        "uv run python - <<'EOF'\nimport json\nprint(json.dumps({'a': 1}))\nEOF\ngit status",
+        'gh pr view 150 --json body -q .body | jq -r .',
     ):
         assert _run_hook(cmd, leak) == {}, cmd

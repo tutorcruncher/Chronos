@@ -44,13 +44,12 @@ Text the hook cannot see is refused instead of trusted: stdin that is not a here
 `< file` redirect; a text flag, file path, `cd` target or command name filled from a variable or command it
 cannot resolve; `xargs` or `find -exec` into a write; a shell reading its script from a pipe; a git or gh
 command handed as text to another program (`trap '...' EXIT`, `git rebase -x`) except to a search
-(`grep`, `sed`, `awk '/git push/'`, also behind `timeout`, `env` or `find -exec`); an interpreter that
-starts a process and names git or gh, or starts a process and is given a git or gh command as data (python,
-node, ruby, perl, php, deno, bun, osascript or awk; its own words, each and joined, so `perl -le`,
-`python3 -uc` and an argument count, and its stdin: a heredoc, a here-string, `< <(...)`, or what earlier
-stages of its pipeline, group or loop wrote, also through `eval` or `bash -c`; a `$(...)` counts as the text
-its commands write, and git and gh count by their arguments, such as `--format`); sqlite3 given a git or gh
-command; `make -f -` whose makefile names git or gh; `man -P`, also behind a wrapper; a pager, editor or ssh
+(`grep`, `sed`, `awk '/git push/'`, also behind `timeout`, `env` or `find -exec`); a line that runs an
+interpreter (python, node, ruby, perl, php, deno, bun, osascript, awk, sqlite3 or `make -f -`) when the
+line's text, anywhere, both starts a process and names git or gh: text reaches an interpreter through its
+code, its stdin, a pipe, a group, a variable, a function or a redirect, so the whole line counts (a `$(...)`
+counts as the text its commands write, git and gh count by their arguments such as `--format`, and printf
+escapes such as `\tgit` are read); `man -P`, also behind a wrapper; a pager, editor or ssh
 program variable that names git or gh, set before the command, with `export` or with `env`; a `trap` whose
 command, past wrappers, is git, gh, `eval`, `source`, a shell or a name it cannot resolve; a git subcommand
 or alias chain it does not know (`git send-pack`); a command name that is a pattern (`gi[t]`); and GIT_DIR,
@@ -84,11 +83,15 @@ def _deny(reason: str) -> None:
 
 
 def mentions_git_or_gh(command: str) -> bool:
-    """Whether the command may run git or gh: `g\\it`, `'g'it`, a line continuation and a glob such as `gi[t]`
-    still spell it."""
+    """Whether the command may run git or gh: `g\\it`, `'g'it`, a line continuation, a printf escape such as
+    `\\ngit` or `g\\151t`, and a glob such as `gi[t]` still spell it."""
     plain = re.sub(r'[\'"\\]', '', command.replace('\\\n', ''))
     # `printf 'true\ngit push' | bash`: an escape before the name is also a break
-    spaced = re.sub(r'\\[a-zA-Z0-9]', ' ', command)
+    spaced = re.sub(
+        r'\\(?:([0-7]{1,3})|x([0-9a-fA-F]{1,2})|[a-zA-Z])',  # `\tgit`, `g\151t`, `g\x69t`
+        lambda m: chr(int(m.group(1), 8)) if m.group(1) else chr(int(m.group(2), 16)) if m.group(2) else ' ',
+        command,
+    )
     if MENTIONS_GIT_OR_GH.search(plain) or MENTIONS_GIT_OR_GH.search(spaced) or ANSI_C_ESCAPE.search(command):
         return True
     globs = {t.rsplit('/', 1)[-1].lower() for t in re.findall(r'[^\s;&|()<>`]+', plain) if re.search(r'[*?[]', t)}

@@ -298,8 +298,8 @@ def compare(old: dict[str, str], new: dict[str, str]) -> list[str]:
                     )
                 elif k in ('broker_read_url', 'broker_write_url'):
                     problems.append(
-                        f'{k} changed: producers and workers then use different Redis dbs, and new tasks go to a db '
-                        'that no worker reads'
+                        f'{k} changed: if the two directions name different Redis dbs, new tasks go to a db that no '
+                        'worker reads; if they name one new db, queued tasks stay in the old db'
                     )
                 else:
                     problems.append(

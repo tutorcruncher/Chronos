@@ -64,8 +64,10 @@ RUNS_PROCESS_BY = {
     'ruby': re.compile(r'`\s*(?:[\w./-]*/)?(?:git|gh)\b|%x'),
     'php': re.compile(r'`\s*(?:[\w./-]*/)?(?:git|gh)\b'),
     'awk': re.compile(r"\|\s*getline|\|\s*[\"']"),
+    'sqlite': re.compile(r"(?:^|[\s'\"])\.(?:sh|shell|system|output|once|import)\b"),
+    'make': re.compile(r'[\s\S]'),  # every recipe runs a command
 }
-GIT_NAME = re.compile(r"(?:^|[\s'\"`(\[{<,/|])(?:git|gh)(?=$|[\s'\"`)\]}>,;])")
+GIT_NAME = re.compile(r"(?:^|[\s'\"`(\[{<,/|=])(?:git|gh)(?=$|[\s'\"`)\]}>,;])")
 # Run the program named in a variable: PAGER='git push' git log
 PROGRAM_ENV = {
     'PAGER', 'GIT_PAGER', 'MANPAGER', 'EDITOR', 'VISUAL', 'GIT_EDITOR', 'GIT_SEQUENCE_EDITOR', 'GIT_SSH_COMMAND',
@@ -209,7 +211,6 @@ class Command:
     writes: list[Write] = field(default_factory=list)
     scope: tuple = ()  # the subshells, `( ... )`, this command runs in
     piped: bool = False  # part of a pipeline, so it runs in a subshell
-    pipe_text: list[str] = field(default_factory=list)  # what earlier stages of its pipeline wrote, as far as seen
     pipe_last: bool = False  # the last part of a pipeline: zsh runs it in the current shell
     before: str = ''  # the operator before it: '&&', '||', ';' or ''
     after: str = ''  # the operator after it
@@ -487,7 +488,7 @@ class _Parser:
                 self.redirect = '>'
                 self.i += 2
             elif c in ';&':
-                self.end_cmd()
+                self.end_cmd('&' if c == '&' else ';')  # `cd x & git push`: the cd runs in the background
                 self.i += 1
             elif c in '<>':
                 self.redirection()
@@ -720,6 +721,17 @@ def _written(cmd: Command, depth: int) -> list[str]:
     return [_as_written(w, depth) for w in words + cmd.herestrings] + [h.body for h in cmd.heredocs]
 
 
+# printf and echo -e escapes: `\tgit`, `g\151t`, `g\x69t`
+ESCAPE = re.compile(r'\\(?:([0-7]{1,3})|x([0-9a-fA-F]{1,2})|[a-zA-Z])')
+
+
+def _unescape(text: str) -> str:
+    """The text with printf escapes read: an octal or hex escape is its character, any other a space."""
+    return ESCAPE.sub(
+        lambda m: chr(int(m.group(1), 8)) if m.group(1) else chr(int(m.group(2), 16)) if m.group(2) else ' ', text
+    )
+
+
 def _command_name(text: str) -> str:
     """The command a word runs: `/usr/bin/git` -> `git`; `GIT` -> `git`, as macOS finds it on a disk that
     ignores case. `eval` is a builtin, so only an exact `eval` runs it."""
@@ -788,6 +800,8 @@ class Scanner:
         self.branch = False  # the current command is in a conditional branch or a loop
         self.cond_depth = 0  # how many if, while, until, for, select or case bodies the command is inside
         self.cd_in_chain: set[tuple] = set()  # scopes whose `a && cd x` holds only until the && chain ends
+        self.line: list[str] = []  # the text the line writes: every command's words, heredocs and here-strings
+        self.runners: set[str] = set()  # the interpreters the line runs: python, perl, awk, sqlite, make ...
         self.decoded: list[str] = []  # the words as the shell reads them: quotes joined, $'..' decoded, braces
         self.next_scope = 0
         self.cache: dict[tuple, object] = {}
@@ -949,26 +963,13 @@ class Scanner:
 
     # --- commands ---
 
-    def scan(self, commands: list[Command], scope: tuple, depth: int, pipe: list[str] | None = None) -> None:
-        """`pipe`: what the stdin of the first command holds, for `... | bash -c '...'` and `... | eval ...`."""
+    def scan(self, commands: list[Command], scope: tuple, depth: int) -> None:
         if depth > MAX_DEPTH:
             raise ScanError('commands nested too deeply to check')
-        seg = list(pipe or [])  # what this pipeline, group or subshell wrote so far
-        blocks = 0  # open `{`, loops, `if` and `case`
         for i, cmd in enumerate(commands):
             full = scope + cmd.scope
-            if i and commands[i - 1].after != '|' and not blocks and not cmd.scope:
-                seg = []
-            if cmd.before == '|' or (i == 0 and pipe):
-                cmd.pipe_text = list(seg)
-            for w in cmd.words:  # the leading reserved words: `{`, `for`, `done`, `fi` ...
-                opens = w.text in ('{', 'for', 'while', 'until', 'select', 'if', 'case')
-                closes = w.text in ('}', 'done', 'fi', 'esac')
-                if not (opens or closes or w.text in RESERVED):
-                    break
-                blocks = max(0, blocks + opens - closes)
             self.scan_command(cmd, full, depth)
-            seg += _written(cmd, depth)
+            self.line += _written(cmd, depth)
             after = commands[i + 1] if i + 1 < len(commands) else None
             # `a && cd x || exit 1` stops the line when the cd did not run; `|| (exit 1)` only ends a subshell
             stops = (
@@ -1071,9 +1072,9 @@ class Scanner:
         if name in ('exit', 'return') and cmd.before == '||':
             self.cd_in_chain.discard(scope)  # `a && cd x || exit 1`: what runs next runs in x
         if name in ('cd', 'pushd', 'popd'):
-            if cmd.pipe_last or cmd.before == '||' or self.branch:
+            if cmd.pipe_last or cmd.before == '||' or cmd.after == '&' or self.branch:
                 # bash runs a piped cd in a subshell and zsh in this shell; `cd a || cd b` and a cd in a
-                # branch may or may not run
+                # branch may or may not run; `cd x &` runs in the background, not in this shell
                 self.cwd_by_scope[scope] = None
             elif not cmd.piped:  # a pipeline runs each command in a subshell
                 self.change_dir(name, args, scope, cwd)
@@ -1094,34 +1095,13 @@ class Scanner:
         head = words if k is None else words[:k]  # `gh pr create --title node` names no interpreter
         interpreter = next((i for i, w in enumerate(head) if INTERPRETER.match(os.path.basename(w.text))), None)
         if interpreter is not None:
-            kind = re.sub(r'^[gmn](?=awk)|[\d.]+$', '', os.path.basename(words[interpreter].text))
-            # its own words, also joined: `perl -le 'system ...'`, `python3 -c '...(sys.argv[1])' 'git push'`
-            own = [_as_written(w, depth) for w in words[interpreter + 1 :]]
-            # its stdin: a heredoc, a here-string, `< <(...)`, or what earlier stages of its pipeline wrote
-            stdin = [h.body for h in cmd.heredocs] + [_as_written(w, depth) for w in cmd.herestrings]
-            stdin += [w.text for w in cmd.stdin_files]
-            if not stdin:
-                stdin = cmd.pipe_text  # `printf '%s' 'import os; os.sys' 'tem(...)' | python3`
-            extra = RUNS_PROCESS_BY.get(kind)
-            runs = [
-                t
-                for t in own + stdin + [' '.join(own), ''.join(stdin), '\n'.join(stdin)]
-                if RUNS_PROCESS.search(t) or (extra and extra.search(t))
-            ]
-            # a program that starts git, or a program that starts a process given a git command as data:
-            # `echo 'git push' | python3 -c 'os.system(input())'`, `awk '{system($0)}' <<< 'git push'`
-            if any(GIT_NAME.search(t) for t in runs) or (runs and any(GIT_TEXT.search(t) for t in own + stdin)):
-                raise ScanError(
-                    f'`{os.path.basename(words[interpreter].text)}` runs a program that starts git or gh, which the '
-                    'hook cannot check; run git or gh directly'
-                )
+            self.runners.add(re.sub(r'^[gmn](?=awk)|[\d.]+$', '', os.path.basename(words[interpreter].text)))
         man = next((i for i, w in enumerate(head) if os.path.basename(w.text) == 'man'), None)
         run = os.path.basename(words[_run_index(words)].text) if _run_index(words) < len(words) else ''
-        read = [h.body for h in cmd.heredocs] + [_as_written(w, depth) for w in cmd.herestrings]
-        read = read or cmd.pipe_text  # what a pipe gives it
-        stdin_makefile = run in ('make', 'gmake') and any(MAKEFILE_FROM_STDIN.match(w.text) for w in words)
-        if stdin_makefile and any(GIT_NAME.search(t) for t in read):
-            raise ScanError('`make -f -` runs a recipe that starts git or gh, which the hook cannot check')
+        if run in ('make', 'gmake') and any(MAKEFILE_FROM_STDIN.match(w.text) for w in words):
+            self.runners.add('make')  # a makefile from stdin: its recipes run
+        if run == 'sqlite3':
+            self.runners.add('sqlite')
         if man is not None and any(w.text.startswith(('-P', '--pager')) for w in head[man + 1 :]):
             raise ScanError('`man -P` runs a pager command the hook cannot check')
         for w in words[1 : _run_index(words)]:
@@ -1136,9 +1116,8 @@ class Scanner:
                 action = texts[1:2] if texts[:1] == ['--'] else texts[:1]
                 if action and not action[0].startswith('-'):  # `trap -p`, `trap - EXIT` run nothing
                     self.check_trap(action[0], cwd, depth)
-            if run == 'sqlite3':  # `.shell`, `.system` and `.output '|...'` run a command
-                texts += read
-            if interpreter is None and not searches and any(GIT_TEXT.search(t) for t in texts):
+            # sqlite3 is checked with the line: `select 'git push'` is only text
+            if interpreter is None and run != 'sqlite3' and not searches and any(GIT_TEXT.search(t) for t in texts):
                 raise ScanError(
                     f'`{name}` is given a git or gh command as text, which the hook cannot check; run it directly'
                 )
@@ -1168,7 +1147,7 @@ class Scanner:
             text = [self.resolve(w, cwd) for w in inner[1:]]
             if any(t is None for t in text):
                 raise ScanError('eval of a variable or substitution the hook cannot resolve')
-            self.scan(parse(' '.join(text), depth + 1), scope, depth + 1, cmd.pipe_text)
+            self.scan(parse(' '.join(text), depth + 1), scope, depth + 1)
         elif iname == 'git':
             self.scan_git(cmd, inner, scope, cwd, local_env, depth)
         else:
@@ -1181,6 +1160,23 @@ class Scanner:
     def redirects_git(self, w: Word) -> bool:
         m = ASSIGNMENT.match(w.text)
         return bool(m) and (m.group(1) in GIT_REDIRECT_ENV or m.group(1).startswith('GIT_CONFIG'))
+
+    def check_runners(self) -> None:
+        """A line that runs an interpreter (python, node, ruby, perl, php, deno, bun, osascript, awk, sqlite3,
+        `make -f -`) is refused when its text, anywhere, both starts a process and names git or gh. The text
+        may reach the interpreter as its code, its stdin or its arguments, through a pipe, a variable, a
+        function or a redirect, so the hook does not follow it: the whole line counts."""
+        if not self.runners:
+            return
+        joined = [' '.join(self.line), ''.join(self.line), '\n'.join(self.line)]
+        extras = [RUNS_PROCESS_BY[k] for k in self.runners if k in RUNS_PROCESS_BY]
+        for t in joined + [_unescape(t) for t in joined]:
+            if GIT_NAME.search(t) and (RUNS_PROCESS.search(t) or any(x.search(t) for x in extras)):
+                names = ', '.join(sorted(self.runners))
+                raise ScanError(
+                    f'the line runs {names} and its text starts a process and names git or gh, which the hook '
+                    'cannot check; run git or gh in a separate command'
+                )
 
     def check_trap(self, text: str, cwd: Path | None, depth: int) -> None:
         """`trap 'rm -rf "$T"' EXIT` is fine; a trap that runs git, gh, eval, a shell, `source`, or a command
@@ -1251,7 +1247,7 @@ class Scanner:
                 script = self.resolve(words[i + 1], cwd)
                 if script is None:
                     raise ScanError(f'`{words[0].text} -c` runs a script the hook cannot resolve')
-                self.scan(parse(script, depth + 1), child, depth + 1, cmd.pipe_text)
+                self.scan(parse(script, depth + 1), child, depth + 1)
                 return
         if any(not w.text.startswith('-') for w in words[1:]):
             self.mark(' '.join(w.text for w in words[:2]))  # a script file: the hook does not read it
@@ -1774,6 +1770,7 @@ def check(command: str, cwd: Path, denylist: list[str]) -> tuple[list, list[str]
     _SUBSTITUTIONS.clear()
     s = Scanner(cwd, denylist)
     s.scan(parse(command), (), 0)
+    s.check_runners()
     hits = s.hits
     if s.scanned:
         # the command text holds every -m message, --body, --title and heredoc; the decoded words hold the text
