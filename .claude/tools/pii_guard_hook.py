@@ -38,26 +38,27 @@ A file whose text the command wrote is trusted only until such a command runs. A
 makes counts as HEAD only when it does not exist yet; an annotated tag's message is scanned. After a `cd`
 that may not run (after `||`; inside `if`, a loop or `case` until its end; in `a && cd x` once the `&&`
 chain ends, unless `|| exit` or `|| return` follows in the same shell; or to a directory that does not
-exist without `&&`), the directory counts as unknown. A list or group sent to the background with `&`
-(`cd x && make &`) leaves the directory where it was. `GIT` counts as git, as macOS runs it.
+exist without `&&`; or ahead of `&`, as bash runs the whole list in the background and zsh all but its last
+pipeline), the directory counts as unknown. `GIT` counts as git, as macOS runs it.
 
 Text the hook cannot see is refused instead of trusted: stdin that is not a heredoc, a here-string or a
 `< file` redirect; a text flag, file path, `cd` target or command name filled from a variable or command it
 cannot resolve; `xargs` or `find -exec` into a write; a shell reading its script from a pipe; a git or gh
 command handed as text to another program (`trap '...' EXIT`, `git rebase -x`) except to a search
 (`grep`, `sed`, `awk '/git push/'`, also behind `timeout`, `env` or `find -exec`); a line that runs an
-interpreter (python, node, ruby, perl, php, lua, tcl, R, julia, PowerShell, deno, bun, osascript, awk, ed,
-sqlite3, or make with a makefile from stdin or the line) when the line's text, anywhere, both starts a process
-and names git or gh: text reaches an interpreter through its code, its stdin, a pipe, a group, a variable, a
-function or a redirect, so the whole line counts (a `$(...)` counts as the text its commands write, git and gh
-count by their arguments such as `--format`, and printf escapes such as `\tgit` are read; text the line does
-not contain, such as a file, a git object or an environment variable, is not seen); `man -P`, also behind a
-wrapper; a pager, editor or ssh program variable that names git or gh, set before the command, with `export`
-or with `env`; a `trap` whose command, past wrappers, is git, gh, `eval`, `source`, a shell or a name it
-cannot resolve; a git subcommand
-or alias chain it does not know (`git send-pack`); a command name that is a pattern (`gi[t]`); and GIT_DIR,
-GIT_WORK_TREE, GIT_INDEX_FILE, GIT_CONFIG_*, `--config-env` or `git -c alias.*|remote.*|push.*` (and other keys
-that run a program, such as core.pager or core.editor) changing what git does. The denylist is read from
+interpreter (python, node, ruby, perl, php, deno, bun, osascript, awk or sqlite3) when its text, anywhere,
+both starts a process and names git or gh, and a line that runs a program which may run any command it names
+(make with a makefile from stdin or the line, lua, tcl, expect, R, julia, PowerShell, ed, vim, psql, m4, lldb,
+gdb) when its text names git or gh: text reaches a program through its code, its stdin, a pipe, a group, a
+variable, a function or a redirect, so the whole line counts (a `$(...)` counts as the text its commands
+write, git and gh count by their arguments such as `--format`, and git counts as the shell, printf or echo -e
+may spell it: `g"i"t`, `g$(true)it`, `P=gi; ${P}t`, `\\tgit`, `g\\0151t`; text the line does not contain, such
+as a file, a git object or an environment variable, is not seen); `man -P`, also behind a wrapper; a pager,
+editor or ssh program variable that names git or gh, set before the command, with `export` or with `env`; a
+`trap` whose command, past wrappers, is git, gh, `eval`, `source`, a shell or a name it cannot resolve; a git
+subcommand or alias chain it does not know (`git send-pack`); a command name that is a pattern (`gi[t]`); and
+GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE, GIT_CONFIG_*, `--config-env` or `git -c alias.*|remote.*|push.*` (and
+other keys that run a program, such as core.pager or core.editor) changing what git does. The denylist is read from
 .claude/pii-denylist.txt next to this hook, wherever the command runs.
 
 A hit, or a scan that cannot run (unreadable file, no remote-tracking ref, git failure, a crash, bad hook
@@ -78,6 +79,34 @@ NAMES = ('git', 'gh', 'git-push', 'git-send-pack')  # what a glob in a command n
 NAME_CHARS = set(''.join(NAMES))
 # $'\x67it' and $'\147it' spell git with escapes
 ANSI_C_ESCAPE = re.compile(r"\$'[^']*\\[0-7xuU]")
+# printf reads `\NNN` and echo -e `\0NNN` as octal (`g\151t`, `g\0151t`); both read `\xHH` and `\uHHHH`
+PRINTF_ESCAPE = re.compile(r'\\(?:(?P<o>[0-7]{1,3})|x(?P<x>[0-9a-fA-F]{1,2})|u(?P<u>[0-9a-fA-F]{4})|[a-zA-Z])')
+ECHO_ESCAPE = re.compile(r'\\(?:0(?P<o>[0-7]{1,3})|x(?P<x>[0-9a-fA-F]{1,2})|u(?P<u>[0-9a-fA-F]{4})|[a-zA-Z])')
+# a variable the text sets: `P=gi`, `P='gi'`
+ASSIGNED = re.compile(r'(?<![\w$])([A-Za-z_]\w*)=(\'[^\']*\'|"[^"]*"|[^\s;&|<>()]*)')
+# what the shell removes: quotes, backslashes, and an expansion that may write nothing (bounded, so linear)
+REMOVED = re.compile(r'[\'"\\]|\$\{[^}]{0,64}\}|\$\([^()]{0,64}\)|`[^`]{0,64}`|\$[\d@*#?!$-]')
+
+
+def _read_escapes(pattern: re.Pattern, text: str) -> str:
+    def read(m: re.Match) -> str:
+        if m.group('o'):
+            return chr(int(m.group('o'), 8))
+        digits = m.group('x') or m.group('u')
+        return chr(int(digits, 16)) if digits else ' '  # `\ngit`: an escape before the name is also a break
+
+    return pattern.sub(read, text)
+
+
+def spellings(text: str) -> list[str]:
+    """The text as the shell, printf or echo -e may spell it: escapes read (`\\tgit`, `g\\151t`, `g\\0151t`), a
+    variable the text sets filled in (`P=gi; ${P}t`), and quotes, backslashes and expansions that may write
+    nothing removed (`g"i"t`, `g$(true)it`, `g$1it`)."""
+    text = text.replace('\\\n', '')
+    values = {m.group(1): m.group(2).strip('\'"') for m in ASSIGNED.finditer(text)}
+    filled = re.sub(r'\$\{(\w+)\}|\$([A-Za-z_]\w*)', lambda m: values.get(m.group(1) or m.group(2), m.group(0)), text)
+    read = [text, filled, _read_escapes(PRINTF_ESCAPE, text), _read_escapes(ECHO_ESCAPE, text)]
+    return list(dict.fromkeys(read + [REMOVED.sub('', r) for r in read]))
 
 
 def _deny(reason: str) -> None:
@@ -86,16 +115,10 @@ def _deny(reason: str) -> None:
 
 
 def mentions_git_or_gh(command: str) -> bool:
-    """Whether the command may run git or gh: `g\\it`, `'g'it`, a line continuation, a printf escape such as
-    `\\ngit`, `g\\151t` or `\\u0067it`, and a glob such as `gi[t]` still spell it."""
-    plain = re.sub(r'[\'"\\]', '', command.replace('\\\n', ''))
-    # `printf 'true\ngit push' | bash`: an escape before the name is also a break
-    spaced = re.sub(
-        r'\\(?:([0-7]{1,3})|x([0-9a-fA-F]{1,2})|u([0-9a-fA-F]{4})|[a-zA-Z])',  # `\tgit`, `g\151t`, `\u0067it`
-        lambda m: chr(int(m.group(1), 8)) if m.group(1) else chr(int(m.group(2) or m.group(3) or '20', 16)),
-        command,
-    )
-    if MENTIONS_GIT_OR_GH.search(plain) or MENTIONS_GIT_OR_GH.search(spaced) or ANSI_C_ESCAPE.search(command):
+    """Whether the command may run git or gh: `g\\it`, `'g'it`, `g$(true)it`, `P=gi; ${P}t`, a line continuation,
+    an escape such as `\\ngit`, `g\\151t` or `\\u0067it`, and a glob such as `gi[t]` still spell it."""
+    plain = re.sub(r'[\'"\\]', '', command.replace('\\\n', ''))  # `$('g'it status)`: inside an expansion too
+    if any(MENTIONS_GIT_OR_GH.search(x) for x in [plain, *spellings(command)]) or ANSI_C_ESCAPE.search(command):
         return True
     globs = {t.rsplit('/', 1)[-1].lower() for t in re.findall(r'[^\s;&|()<>`]+', plain) if re.search(r'[*?[]', t)}
     # a glob with a plain letter that none of the names has cannot match them: `row[i]`

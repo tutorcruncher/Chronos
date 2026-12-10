@@ -1867,17 +1867,26 @@ def test_hook_refuses_git_spelled_after_a_separator_or_an_escape(leak):
         assert 'could not run' in _reason(_run_hook(cmd, leak)), cmd
 
 
-def test_hook_scans_the_starting_directory_after_a_backgrounded_cd(leak):
-    # `&` runs the whole list or group in the background, so the push runs where the line started
+def test_hook_refuses_a_push_after_a_backgrounded_cd(leak):
+    # bash runs the whole list in the background and zsh all but its last pipeline, so the push may run in
+    # either directory
     for cmd in (
         'cd .. & git push origin leaky',
         'cd .. && true & git push origin leaky',
         'cd .. && git status & git push origin leaky',
         'cd .. || true & git push origin leaky',
         'cd .. && true &\nwait\ngit push origin leaky',
+        '{ cd .. & }; git push origin leaky',
+        '{ cd .. && true & }; git push origin leaky',
+        'cd .. && while false; do :; done & git push origin leaky',
+        'cd .. && for f in a; do :; done & git push origin leaky',
+        'cd .. && if true; then :; fi & git push origin leaky',
+        'cd .. && case x in x) :;; esac & git push origin leaky',
+        'cd .. && (cd .; true) & git push origin leaky',
+        '{ { cd ..; } & }; git push origin leaky',
         '{ cd ..; } & git push origin leaky',
     ):
-        assert 'l.txt:1: phone' in _reason(_run_hook(cmd, leak)), cmd
+        assert 'cannot tell which directory' in _reason(_run_hook(cmd, leak)), cmd
 
 
 def test_hook_refuses_process_starts_and_interpreters_the_review_found(leak):
@@ -1909,3 +1918,51 @@ def test_hook_refuses_process_starts_and_interpreters_the_review_found(leak):
         """awk '/git|gh/ {print | "sort"}' leak.md""",
     ):
         assert 'could not run' in _reason(_run_hook(cmd, leak)), cmd
+
+
+# --- round 13 ----------------------------------------------------------------------------------------------------
+
+
+def test_hook_reads_the_shells_spellings_of_git_in_an_interpreter_line(leak):
+    for cmd in (
+        """python3 -c 'import os; os.system("g\"i\"t push origin leaky")'""",
+        """python3 -c 'import os; os.system("g$(true)it push origin leaky")'""",
+        """python3 -c 'import os; os.system("g`true`it push origin leaky")'""",
+        """python3 -c 'import os; os.system("g$1it push origin leaky")'""",
+        """P=gi; python3 -c "import os; os.system('${P}t push origin leaky')\"""",
+        """echo -e 'import os; os.system("g\\0151t push origin leaky")' | python3""",
+    ):
+        assert 'could not run' in _reason(_run_hook(cmd, leak)), cmd
+
+
+def test_hook_refuses_the_process_starts_and_programs_round_13_found(leak):
+    for cmd in (
+        """python3 -c 'import asyncio; asyncio.run(asyncio.create_subprocess_shell("git push origin leaky"))'""",
+        """perl -e 'print `true;git push origin leaky`'""",
+        """awk 'BEGIN { print "git push origin leaky; true" | "sh" }'""",
+        "expect -c 'system git push origin leaky'",
+        "tclsh <<'EOF'\nset c exec; $c git push origin leaky\nEOF",
+        "psql <<'EOF'\n\\! git push origin leaky\nEOF",
+        "m4 <<'EOF'\nsyscmd(git push origin leaky)\nEOF",
+        "vim -es <<'EOF'\n!git push origin leaky\nEOF",
+        "lldb --batch -o 'platform shell git push origin leaky'",
+        "xcrun make -f - <<'EOF'\nall:\n\tgit push origin leaky\nEOF",
+        "MAKEFILES=/dev/stdin make all <<'EOF'\nall:\n\tgit push origin leaky\nEOF",
+        'ex -c \'call systemlist("git push origin leaky")\'',
+        "lldb -b -O 'platform shell git push origin leaky' -- R",
+        "sqlite3 :memory: \"select edit('x', 'git push origin leaky')\"",
+        """perl -e 'open(my $f, "|-", "git push origin leaky")'""",
+        """GIT_EDITOR='g\\it push origin leaky' git commit --allow-empty""",
+    ):
+        assert 'could not run' in _reason(_run_hook(cmd, leak)), cmd
+    # the reason names the program, not its kind
+    assert 'the line runs ed ' in _reason(_run_hook("ed <<'EOF'\n!git push origin leaky\nEOF", leak))
+
+
+def test_hook_allows_make_and_searches_that_name_no_runner(leak):
+    for cmd in (
+        'make -s lint; echo "=== git status ==="; git status',
+        'make -C . test; git log --grep "git hook" --oneline',
+        'grep -rn expect .claude && git status',
+    ):
+        assert _run_hook(cmd, leak) == {}, cmd
